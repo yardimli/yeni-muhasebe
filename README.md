@@ -49,3 +49,9 @@ Dynamic PHP pages and APIs send `Cache-Control: private, no-store` (APIs may sen
 4. Run product cleanup batches first, address cleanup second, and the legacy-field phase last.
 
 Cleanup DROP/ALTER operations cannot be rolled back. Results are appended to `storage/audit.log`; selected IDs are represented by a SHA-256 digest rather than being logged in full.
+
+## Invoice PDF import
+
+Use **Faturalar → PDF İçe Aktar**, or the same button in a new invoice. Text-based PDFs in the Cinius e-Fatura layout open as editable drafts; saving creates the invoice and retains the original PDF. Products match normalized ISBN/barcode exactly; ambiguous or missing matches remain unlinked. Receivers match tax number first, then normalized exact name, then highest name similarity. The draft shows the matching method and score for review. Invoice totals are checked against the parsed lines; unsupported/scanned layouts and inconsistent amounts are rejected without saving an invoice.
+
+Install the parser on the PHP server with `python3 -m pip install -r scripts/requirements-pdf.txt` and set `INVOICE_PDF_PYTHON` to that interpreter. PHP needs `proc_open` and write access to `storage/invoice-pdfs`. Set PHP `upload_max_filesize` to at least `15M` and `post_max_size` above that limit. Keep `storage` outside the public web root and include `storage/invoice-pdfs` in backups. PDFs are served inline through an authenticated invoice-permission endpoint. Original parsed values and full notes are retained alongside each PDF; the legacy 255-character notes field holds a compatible prefix. The app shows the full notes while that prefix is unchanged. Draft PDFs are private to the uploading session; old abandoned draft files may be removed after their sessions expire.

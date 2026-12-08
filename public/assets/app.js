@@ -492,6 +492,11 @@
     search.oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { win.state.q = search.value; win.state.page = 1; scheduleSaveOpenWindows(); loadGrid(win); }, 300); };
     win.body.querySelector('[data-refresh]').onclick = () => loadGrid(win);
     win.body.querySelector('[data-new]').onclick = () => openEditor(table, label, null, win);
+    if (table === 'faturabaslik') {
+      const button = document.createElement('button'); button.className = 'toolbar-button'; button.textContent = '⇧ PDF İçe Aktar';
+      win.body.querySelector('[data-new]').after(button);
+      button.onclick = () => importInvoicePdf(win, button);
+    }
     initializeOutputButtons(win);
     win.body.querySelector('[data-per-page]').onchange = event => { win.state.perPage = Number(event.target.value); win.state.page = 1; scheduleSaveOpenWindows(); loadGrid(win); };
     win.body.querySelector('[data-prev]').onclick = () => { if (win.state.page > 1) { win.state.page--; scheduleSaveOpenWindows(); loadGrid(win); } };
@@ -525,9 +530,10 @@
       const rows = data.rows.map((row, rowIndex) => {
         const availableActions = actionsForRow(row);
         const actionCell = `<td class="sticky left-0 z-10 w-4 border-r border-slate-200 bg-slate-50 px-2 py-1 text-xs"><button type="button" data-row-action-trigger="${rowIndex}" class="w-full select-none rounded border border-slate-300 bg-white px-2 py-1 text-center font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:text-slate-400" ${availableActions.length ? '' : 'disabled'}>+</button></td>`;
-        return `<tr data-id="${escapeHtml(row.ID)}" class="cursor-pointer border-b border-slate-200 hover:bg-blue-50">${actionCell}${data.columns.map(column => { const rawValue = row[column]; const value = moneyColumns.has(column) ? formatMoney(rawValue, data.currency) : String(rawValue ?? ''); const stateClass = joinedColumns.has(column) && value.startsWith('Silinmiş kayıt') ? ' font-medium italic text-red-700' : joinedColumns.has(column) && value === '—' ? ' text-slate-400' : ''; const moneyClass = moneyColumns.has(column) ? ' text-right tabular-nums' : ''; return `<td class="max-w-72 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${stateClass}${moneyClass}" title="${escapeHtml(value)}">${escapeHtml(value)}</td>`; }).join('')}</tr>`;
+        return `<tr data-id="${escapeHtml(row.ID)}" class="cursor-pointer border-b border-slate-200 hover:bg-blue-50">${actionCell}${data.columns.map(column => { const rawValue = row[column]; const value = moneyColumns.has(column) ? formatMoney(rawValue, data.currency) : String(rawValue ?? ''); const stateClass = joinedColumns.has(column) && value.startsWith('Silinmiş kayıt') ? ' font-medium italic text-red-700' : joinedColumns.has(column) && value === '—' ? ' text-slate-400' : ''; const moneyClass = moneyColumns.has(column) ? ' text-right tabular-nums' : ''; return `<td class="max-w-72 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${stateClass}${moneyClass}" title="${escapeHtml(value)}">${escapeHtml(value)}${s.table === 'faturabaslik' && column === 'faturaNo' && row.__pdf_url ? ` <a href="${escapeHtml(row.__pdf_url)}" target="_blank" rel="noopener" data-invoice-pdf title="Orijinal PDF dosyasını aç" aria-label="Orijinal PDF dosyasını aç" class="ml-2 text-red-700">▤ PDF</a>` : ''}</td>`; }).join('')}</tr>`;
       }).join('');
       grid.innerHTML = `<table class="min-w-full border-collapse"><thead><tr><th class="sticky left-0 top-0 z-30 border-b border-r border-slate-300 bg-slate-200 px-2 py-2 text-left text-xs font-semibold"></th>${header}</tr></thead><tbody>${rows || `<tr><td colspan="${data.columns.length + 1}" class="p-10 text-center text-sm text-slate-500">Kayıt bulunamadı.</td></tr>`}</tbody></table>`;
+      grid.querySelectorAll('[data-invoice-pdf]').forEach(link => { link.onclick = event => event.stopPropagation(); link.ondblclick = event => event.stopPropagation(); });
       grid.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => { const name = th.dataset.sort; s.dir = s.sort === name && s.dir === 'asc' ? 'desc' : 'asc'; s.sort = name; s.page = 1; scheduleSaveOpenWindows(); loadGrid(win); });
       grid.querySelectorAll('tr[data-id]').forEach((tableRow, rowIndex) => {
         const row = data.rows[rowIndex];
@@ -573,6 +579,180 @@
     return field ? Number(row?.[field] || 0) : 0;
   }
 
+  function invoiceDraftTotals(lines) {
+    const round = value => Math.round((value + Number.EPSILON) * 100) / 100;
+    return lines.reduce((totals, line) => {
+      const gross = round(line.miktar * round(line.urunEder));
+      const discount = round(gross * line.urunIndirim / 100);
+      const tax = round((gross - discount) * line.urunKDV / 100);
+      totals.OnToplam += gross; totals.Indirim += discount; totals.KDV += tax;
+      totals.Toplam += gross - discount + tax;
+      return totals;
+    }, {OnToplam:0, Indirim:0, KDV:0, Toplam:0});
+  }
+
+  async function importInvoicePdf(parentWin, button) {
+    const picker = document.createElement('input'); picker.type = 'file'; picker.accept = '.pdf,application/pdf';
+    picker.onchange = async () => {
+      const file = picker.files[0]; if (!file) return;
+      button.disabled = true;
+      try {
+        const body = new FormData(); body.append('pdf', file);
+        const response = await fetch('api.php?action=invoice_pdf_import', {method:'POST', headers:{'X-CSRF-Token':csrf, Accept:'application/json'}, body});
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error || 'PDF içe aktarılamadı.');
+        await openNewInvoice(parentWin, data);
+      } catch (error) { toast(error.message, 'error'); }
+      finally { button.disabled = false; }
+    };
+    picker.click();
+  }
+
+  async function openNewInvoice(parentWin, imported = null) {
+    const win = createWindow(`invoice-new:${Date.now()}`, 'Yeni Fatura', 1180, 760);
+    win.loaded = true;
+    const lines = imported ? imported.lines.map(line => ({...line})) : [];
+    const now = new Date();
+    const date = new Date(now.getTime() - now.getTimezoneOffset() * 60000).toISOString().slice(0,16);
+    try {
+      const metadata = await api('?action=metadata&table=faturabaslik');
+      const field = name => metadata.fields.find(item => item.name === name);
+      const customerField = inputForField(field('MusteriID'), '', 'faturabaslik');
+      const typeField = inputForField(field('FaturaTuru'), 1, 'faturabaslik');
+      const currency = metadata.currency || 'TL';
+      win.body.innerHTML = `<form class="flex h-full flex-col" data-invoice-create>
+        <div class="flex shrink-0 items-center gap-2 border-b border-slate-300 bg-slate-200 p-2"><button type="submit" class="toolbar-button bg-blue-600 text-white">✓ Faturayı Kaydet</button><button type="button" class="toolbar-button" data-cancel>İptal</button><button type="button" class="toolbar-button" data-import-pdf>⇧ PDF İçe Aktar</button></div>
+        <div class="shrink-0 border-b border-slate-300 bg-white p-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4">
+          <label>Fatura No<input name="faturaNo" class="form-input" maxlength="45"></label>
+          <div><label>Tarih<input name="FaturaTarih" type="datetime-local" step="1" class="form-input" required value="${date}"></label><label>Vade<input name="FaturaVade" type="datetime-local" step="1" class="form-input" required value="${date}"></label></div>
+          <div>Cari / Alıcı${customerField}<strong data-customer-name></strong></div>
+          <div>Tür / Ödeme${typeField}<select name="odemeYapildi" class="form-input"><option value="0">Ödenmedi</option><option value="1">Ödendi</option></select></div>
+          <div class="md:col-span-2"><span class="block text-xs text-slate-500">Teslimat adresi</span><span data-address>—</span></div>
+          <div class="text-right tabular-nums"><span class="block text-xs text-slate-500">Ara toplam / İndirim / KDV</span><span data-subtotals></span></div>
+          <div class="rounded bg-emerald-50 px-3 py-1 text-right tabular-nums text-emerald-800"><span class="block text-xs">Genel Toplam</span><strong class="text-lg" data-total></strong></div>
+          <label class="md:col-span-4">Notlar<textarea name="FaturaNotlar" class="form-input" ${imported ? '' : 'maxlength="255"'}></textarea></label>
+        </div>
+        <div class="min-h-0 flex-1 overflow-auto bg-white"><table class="min-w-full border-collapse"><thead><tr class="bg-slate-200 text-left text-xs">${['ISBN','Ürün / Kitap','Miktar','Birim Fiyat','İndirim %','KDV %','Satır Toplamı',''].map(label => `<th class="p-2 border-b border-r border-slate-300">${label}</th>`).join('')}</tr></thead><tbody data-lines></tbody></table>
+          <div class="relative p-2"><input class="form-input" data-product-search placeholder="ISBN veya ürün adı ile yeni satır ekle…" autocomplete="off" role="combobox" aria-label="ISBN veya ürün adı" aria-expanded="false"><div data-product-results role="listbox" class="hidden border border-slate-300 bg-white shadow-lg"></div></div>
+        </div><div class="shrink-0 border-t border-slate-300 bg-slate-100 p-3 text-sm text-slate-500" data-line-count></div>
+      </form>`;
+      const form = win.body.querySelector('form');
+      form.querySelector('[data-import-pdf]').onclick = event => importInvoicePdf(parentWin, event.currentTarget);
+      if (imported) {
+        for (const [key, value] of Object.entries(imported.header)) { const input = form.elements.namedItem(key); if (input) input.value = value ?? ''; }
+        win.dirty = true;
+        const match = imported.receiver_match;
+        const method = {vergi_no:'Vergi numarası', name_exact:'Tam ad', name_fuzzy:'En yakın ad'};
+        const banner = document.createElement('div'); banner.className = 'shrink-0 border-b border-blue-200 bg-blue-50 p-3 text-sm';
+        banner.textContent = `PDF: ${imported.header.faturaNo} · Alıcı: ${imported.header.AliciAd} · Vergi No: ${imported.header.AliciVergiNo} · ${match ? `${method[match.method]} eşleşmesi: ${match.name} (%${match.score})` : 'Cari bulunamadı; cari seçin.'} · ${lines.filter(line => line.urunID).length}/${lines.length} ürün eşleşti. ${(imported.warnings || []).join(' ')}`;
+        form.firstElementChild.after(banner);
+      }
+      await initializeRelations(form);
+      form.querySelector('[data-cancel]').onclick = () => closeWindow(win);
+      form.addEventListener('input', () => { win.dirty = true; });
+      const customer = form.querySelector('[name="MusteriID"]');
+      const clearCustomer = () => {
+        form.querySelector('[data-customer-name]').textContent = '';
+        form.querySelector('[data-address]').textContent = '—';
+      };
+      if (imported) {
+        form.querySelector('[data-customer-name]').textContent = imported.header.AliciAd;
+        form.querySelector('[data-address]').textContent = imported.header.AliciAdres || '—';
+      }
+      customer.closest('[data-relation]').addEventListener('input', clearCustomer);
+      customer.closest('[data-relation]').addEventListener('change', async () => {
+        const id = customer.value;
+        clearCustomer();
+        if (!id) return;
+        try {
+          const data = await api(`?action=invoice_customer&id=${encodeURIComponent(id)}`);
+          if (id !== customer.value || !data.record) return;
+          form.querySelector('[data-customer-name]').textContent = data.record.AliciAd;
+          form.querySelector('[data-address]').textContent = [data.record.AliciAdres, data.record.AliciIlce, data.record.AliciSehir].filter(Boolean).join(' / ');
+        } catch (error) { toast(error.message, 'error'); }
+      });
+      const updateTotals = () => {
+        const totals = invoiceDraftTotals(lines);
+        form.querySelector('[data-subtotals]').textContent = ['OnToplam','Indirim','KDV'].map(key => invoiceMoney(totals[key], currency)).join(' / ');
+        form.querySelector('[data-total]').textContent = invoiceMoney(totals.Toplam, currency);
+        form.querySelector('[data-line-count]').textContent = `${lines.length} fatura satırı`;
+        form.querySelectorAll('[data-line-total]').forEach((cell, index) => { cell.textContent = invoiceMoney(invoiceDraftTotals([lines[index]]).Toplam, currency); });
+      };
+      const renderLines = () => {
+        const body = form.querySelector('[data-lines]');
+        body.innerHTML = lines.map((line, index) => `<tr data-line="${index}" class="border-b border-slate-200 hover:bg-blue-50"><td class="p-2 text-xs">${escapeHtml(line.urunBarKod)}</td><td class="p-2"><input aria-label="Ürün adı" data-line-field="urunAD" class="form-input" value="${escapeHtml(line.urunAD)}" required maxlength="255"></td>${['miktar','urunEder','urunIndirim','urunKDV'].map(key => `<td class="p-1"><input aria-label="${key}" data-line-field="${key}" type="number" class="form-input text-right" style="min-width:75px" required min="${key === 'miktar' ? 1 : 0}" ${['urunIndirim','urunKDV'].includes(key) ? 'max="100"' : ''} step="${key === 'urunEder' ? '0.01' : '1'}" value="${line[key]}"></td>`).join('')}<td data-line-total class="p-2 text-right whitespace-nowrap"></td><td><button type="button" data-remove class="toolbar-button" aria-label="Satırı kaldır">×</button></td></tr>`).join('');
+        body.querySelectorAll('[data-line]').forEach(row => {
+          const index = Number(row.dataset.line);
+          row.querySelectorAll('[data-line-field]').forEach(input => input.oninput = () => { lines[index][input.dataset.lineField] = input.dataset.lineField === 'urunAD' ? input.value : Number(input.value); updateTotals(); });
+          row.querySelector('[data-remove]').onclick = () => { lines.splice(index, 1); win.dirty = true; renderLines(); };
+          row.ondblclick = () => { if (lines[index].urunID) openEditor('asp_urun', 'Ürünler / Kitaplar', lines[index].urunID, null); };
+        });
+        updateTotals();
+      };
+      const search = form.querySelector('[data-product-search]');
+      const results = form.querySelector('[data-product-results]');
+      let timer, version = 0, pending = null, options = [], active = 0, adding = false;
+      const hideResults = () => { results.classList.add('hidden'); search.setAttribute('aria-expanded', 'false'); };
+      const addLine = product => {
+        if (!search.value.trim()) return;
+        lines.push({urunID:product ? Number(product.ID) : null, urunBarKod:product?.isbn || '', urunAD:product?.kitapadi || search.value.trim(), miktar:1, urunEder:Number(product?.eder || 0), urunIndirim:50, urunKDV:0});
+        win.dirty = true; version++; clearTimeout(timer); pending = null; options = []; search.value = ''; hideResults(); renderLines(); search.focus();
+      };
+      const lookup = async () => {
+        const query = search.value.trim(), requestVersion = ++version;
+        options = []; hideResults();
+        if (!query) return [];
+        results.textContent = 'Aranıyor…'; results.classList.remove('hidden');
+        const data = await api(`?action=invoice_products&q=${encodeURIComponent(query)}`);
+        if (version !== requestVersion || search.value.trim() !== query) return null;
+        options = data.options; active = 0;
+        results.innerHTML = options.length ? options.map((product, index) => `<button type="button" role="option" aria-selected="${index === 0}" data-result="${index}" class="block w-full p-2 text-left text-sm hover:bg-blue-50">${escapeHtml(product.isbn || '—')} — ${escapeHtml(product.kitapadi)} · ${escapeHtml(invoiceMoney(product.eder, currency))}</button>`).join('') : '<div class="p-3 text-sm text-slate-500">Sonuç yok. Enter ile bağımsız satır ekleyin.</div>';
+        results.classList.remove('hidden'); search.setAttribute('aria-expanded', 'true');
+        results.querySelectorAll('[data-result]').forEach(button => button.onclick = () => addLine(options[Number(button.dataset.result)]));
+        return options;
+      };
+      search.oninput = () => {
+        version++; options = []; pending = null; hideResults(); clearTimeout(timer);
+        timer = setTimeout(() => { pending = lookup(); pending.catch(error => { hideResults(); toast(error.message, 'error'); }); }, 200);
+      };
+      search.onkeydown = async event => {
+        if (event.key === 'Escape') { hideResults(); return; }
+        if (['ArrowDown','ArrowUp'].includes(event.key) && options.length) {
+          event.preventDefault(); active = (active + (event.key === 'ArrowDown' ? 1 : -1) + options.length) % options.length;
+          results.querySelectorAll('[data-result]').forEach((button, index) => { button.setAttribute('aria-selected', String(index === active)); button.classList.toggle('bg-blue-50', index === active); });
+          return;
+        }
+        if (event.key !== 'Enter') return;
+        event.preventDefault();
+        if (adding || !search.value.trim()) return;
+        adding = true; clearTimeout(timer);
+        const query = search.value.trim();
+        try {
+          if (!pending) pending = lookup();
+          const matches = await pending;
+          if (matches && search.value.trim() === query) addLine(matches[active] || null);
+        } catch (error) { toast(error.message, 'error'); }
+        finally { adding = false; }
+      };
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (!customer.value) { toast('Cari seçin.', 'error'); return; }
+        if (!lines.length) { toast('En az bir fatura satırı ekleyin.', 'error'); return; }
+        if (search.value.trim()) { toast('Arama alanındaki ürünü Enter ile ekleyin veya aramayı temizleyin.', 'error'); search.focus(); return; }
+        const button = form.querySelector('[type="submit"]'); button.disabled = true;
+        try {
+          const data = await api('?action=invoice_create', {method:'POST', body:JSON.stringify({header:Object.fromEntries(new FormData(form)), lines, pdf_token:imported?.pdf_token || ''})});
+          win.dirty = false; closeWindow(win);
+          if (parentWin?.kind === 'table') loadGrid(parentWin);
+          await openInvoice(data.id);
+        } catch (error) { toast(error.message, 'error'); button.disabled = false; }
+      };
+      renderLines();
+    } catch (error) { win.body.innerHTML = `<div class="p-8 text-red-700">${escapeHtml(error.message)}</div>`; }
+    return win;
+  }
+
+
   const invoiceMoney = (value, currency) => formatMoney(value ?? 0, currency);
 
   async function openInvoice(id, restoredState = null) {
@@ -610,6 +790,12 @@
       s.perPage = data.per_page;
       updateWindowTitle(win, data.title);
       const h = data.header;
+      win.body.querySelector('[data-original-pdf]')?.remove();
+      if (data.pdf_url) {
+        const link = document.createElement('a'); link.dataset.originalPdf = ''; link.className = 'toolbar-button'; link.textContent = '▤ Orijinal PDF';
+        link.href = data.pdf_url; link.target = '_blank'; link.rel = 'noopener';
+        win.body.querySelector('[data-edit-header]').after(link);
+      }
       const address = [h.AliciAdres, h.AliciIlce, h.AliciSehir].filter(Boolean).join(' / ') || '—';
       win.body.querySelector('[data-invoice-header]').innerHTML = `<div class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4"><div><span class="block text-xs text-slate-500">Fatura No / ID</span><strong>${escapeHtml(h.faturaNo || '—')} <span class="font-normal text-slate-400">#${escapeHtml(h.ID)}</span></strong></div><div><span class="block text-xs text-slate-500">Tarih / Vade</span><strong>${escapeHtml(h.FaturaTarih || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.FaturaVade || '')}</span></div><div><span class="block text-xs text-slate-500">Cari / Alıcı</span><strong>${escapeHtml(h.Musteri || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.AliciTelefon || '')}</span></div><div><span class="block text-xs text-slate-500">Tür / Ödeme</span><strong>${escapeHtml(h.FaturaTuruAdi || '—')}</strong><span class="ml-2 text-xs text-slate-500">${Number(h.odemeYapildi) ? 'Ödendi' : 'Ödenmedi'}</span></div><div class="md:col-span-2"><span class="block text-xs text-slate-500">Teslimat adresi</span><span>${escapeHtml(address)}</span></div><div class="text-right tabular-nums"><span class="block text-xs text-slate-500">Ara toplam / İndirim / KDV</span><span>${invoiceMoney(h.OnToplam, data.currency)} / ${invoiceMoney(h.Indirim, data.currency)} / ${invoiceMoney(h.KDV, data.currency)}</span></div><div class="rounded bg-emerald-50 px-3 py-1 text-right tabular-nums text-emerald-800"><span class="block text-xs">Genel Toplam</span><strong class="text-lg">${invoiceMoney(h.Toplam, data.currency)}</strong></div>${h.FaturaNotlar ? `<div class="md:col-span-4"><span class="block text-xs text-slate-500">Notlar</span><span>${escapeHtml(h.FaturaNotlar)}</span></div>` : ''}</div>`;
       const moneyColumns = moneyColumnSet(data);
@@ -617,7 +803,11 @@
       const rows = data.rows.map(row => `<tr data-id="${escapeHtml(row.ID)}" class="cursor-pointer border-b border-slate-200 hover:bg-blue-50">${data.columns.map(column => { const value=moneyColumns.has(column)?formatMoney(row[column],data.currency):String(row[column]??''); return `<td class="max-w-80 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${moneyColumns.has(column)?' text-right tabular-nums':''}" title="${escapeHtml(value)}">${escapeHtml(value)}</td>`; }).join('')}</tr>`).join('');
       grid.innerHTML = `<table class="min-w-full border-collapse"><thead><tr>${header}</tr></thead><tbody>${rows || `<tr><td colspan="${data.columns.length}" class="p-10 text-center text-sm text-slate-500">Fatura satırı bulunamadı.</td></tr>`}</tbody></table>`;
       grid.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => { const name = th.dataset.sort; s.dir = s.sort === name && s.dir === 'asc' ? 'desc' : 'asc'; s.sort = name; s.page = 1; scheduleSaveOpenWindows(); loadInvoice(win); });
-      grid.querySelectorAll('tr[data-id]').forEach(row => row.ondblclick = () => openEditor('faturadetay', 'Fatura Satırları', Number(row.dataset.id), win));
+      grid.querySelectorAll('tr[data-id]').forEach(row => row.ondblclick = () => {
+        const productId = Number(data.rows.find(item => Number(item.ID) === Number(row.dataset.id))?.__urunID);
+        if (productId > 0) openEditor('asp_urun', 'Ürünler / Kitaplar', productId, null);
+        else toast('Bu satır bir ürüne bağlı değil.');
+      });
       const firstVisible = data.total === 0 ? 0 : ((data.page - 1) * data.per_page) + 1;
       const lastVisible = data.total === 0 ? 0 : firstVisible + data.rows.length - 1;
       win.body.querySelector('[data-summary]').textContent = `${firstVisible.toLocaleString('tr-TR')}–${lastVisible.toLocaleString('tr-TR')} / ${data.total.toLocaleString('tr-TR')} fatura satırı`;
@@ -1000,6 +1190,7 @@
   }
 
   async function openEditor(table, label, id, parentWin, restoreOptions = {}) {
+    if (table === 'faturabaslik' && !id) return openNewInvoice(parentWin);
     const key = restoreOptions.key || (id ? `edit:${table}:${id}` : `new:${table}:${Date.now()}`);
     const win = createWindow(key, `${id ? 'Düzenle' : 'Yeni'} — ${label}`, 820, 680);
     if (win.loaded) return win;

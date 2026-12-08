@@ -7,6 +7,8 @@ $relationships = require APP_ROOT . '/app/relationships.php';
 require APP_ROOT . '/app/report_service.php';
 require APP_ROOT . '/app/delete_service.php';
 require APP_ROOT . '/app/product_metrics.php';
+require APP_ROOT . '/app/invoice_service.php';
+require APP_ROOT . '/app/invoice_pdf_service.php';
 require_auth();
 
 function quoted_identifier(string $identifier): string
@@ -226,6 +228,87 @@ try {
         json_response(cascade_execute_delete($deleteTable, $id));
     }
 
+    if ($action === 'invoice_pdf_import') {
+        require_permission('table:faturabaslik');
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') json_response(['error'=>'POST required.'], 405);
+        verify_csrf($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+        try { json_response(invoice_pdf_import($_FILES['pdf'] ?? [])); }
+        catch (InvalidArgumentException $error) { json_response(['error'=>$error->getMessage()], 422); }
+    }
+
+    if (in_array($action, ['invoice_products', 'invoice_customer', 'invoice_create'], true)) {
+        require_permission('table:faturabaslik');
+        if ($action === 'invoice_products') {
+            $query = trim((string)($_GET['q'] ?? ''));
+            $statement = db()->prepare('SELECT ID, isbn, kitapadi, eder FROM asp_urun WHERE isbn LIKE ? OR kitapadi LIKE ? ORDER BY kitapadi, ID LIMIT 30');
+            $statement->execute([$query . '%', '%' . $query . '%']);
+            json_response(['options'=>$statement->fetchAll()]);
+        }
+        if ($action === 'invoice_customer') json_response(['record'=>invoice_customer((int)($_GET['id'] ?? 0))]);
+        if ($_SERVER['REQUEST_METHOD'] !== 'POST') json_response(['error'=>'POST required.'], 405);
+        verify_csrf($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+        $payload = request_json();
+        $header = array_intersect_key($payload['header'] ?? [], array_flip(['faturaNo','MusteriID','FaturaTarih','FaturaVade','FaturaTuru','FaturaNotlar','odemeYapildi']));
+        $customer = invoice_customer((int)($header['MusteriID'] ?? 0));
+        if (!$customer) json_response(['error'=>'Cari seçin.'], 422);
+        if (!fetch_record('faturaturleri', (int)($header['FaturaTuru'] ?? 0))) json_response(['error'=>'Fatura türü seçin.'], 422);
+        foreach (['FaturaTarih','FaturaVade'] as $field) {
+            $date = str_replace('T', ' ', (string)($header[$field] ?? ''));
+            if (!preg_match('/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}(:\d{2})?$/', $date) || strtotime($date) === false) json_response(['error'=>'Geçerli tarih girin.'], 422);
+            $header[$field] = $date;
+        }
+        try { $calculated = invoice_calculate_lines($payload['lines'] ?? []); }
+        catch (InvalidArgumentException $error) { json_response(['error'=>$error->getMessage()], 422); }
+        foreach ($calculated['lines'] as $line) {
+            if (!empty($line['urunID']) && !fetch_record('asp_urun', (int)$line['urunID'])) json_response(['error'=>'Seçilen ürün artık mevcut değil.'], 422);
+        }
+        $pdfToken = (string)($payload['pdf_token'] ?? '');
+        $pdfData = $pdfToken !== '' ? invoice_pdf_draft($pdfToken) : null;
+        if ($pdfData) {
+            $duplicate = db()->prepare('SELECT ID FROM faturabaslik WHERE faturaNo=? LIMIT 1');
+            $duplicate->execute([$header['faturaNo'] ?? '']);
+            if ($duplicate->fetchColumn()) json_response(['error'=>'Bu fatura numarası zaten kayıtlı.'], 409);
+            foreach (['AliciAd','AliciAdres','AliciVergiNo','AliciVergiD','AliciIlce','AliciSehir'] as $field) {
+                $customer[$field] = $pdfData['header'][$field] ?? '';
+            }
+            $pdfData['saved_notes'] = (string)($header['FaturaNotlar'] ?? '');
+            $header['FaturaNotlar'] = mb_substr($pdfData['saved_notes'], 0, 255, 'UTF-8');
+            foreach (['AliciAd'=>245,'AliciAdres'=>245,'AliciVergiNo'=>45] as $field=>$limit) $customer[$field] = mb_substr((string)$customer[$field], 0, $limit, 'UTF-8');
+            // Keep the source totals when the imported financial lines were not edited.
+            $financial = fn($rows) => array_map(fn($row) => array_map(fn($key) => (float)($row[$key] ?? 0), ['miktar','urunEder','urunIndirim','urunKDV']), $rows);
+            if ($financial($payload['lines']) === $financial($pdfData['lines'])) {
+                $calculated['totals'] = array_merge($calculated['totals'], $pdfData['totals']);
+            }
+        }
+        $invoiceId = null;
+        db()->beginTransaction();
+        try {
+            $invoiceId = invoice_insert('faturabaslik', array_merge($header, $customer, $calculated['totals']));
+            foreach ($calculated['lines'] as $line) {
+                $line = array_intersect_key($line, array_flip(['urunID','urunAD','urunBarKod','miktar','urunEder','urunIndirim','urunKDV','urunKDVsizToplam']));
+                $line['urunID'] = empty($line['urunID']) ? null : (int)$line['urunID'];
+                invoice_insert('faturadetay', $line + ['faturaID'=>$invoiceId, 'musteriID'=>$customer['MusteriID']]);
+            }
+            if ($pdfData) {
+                if (!copy(invoice_pdf_dir() . '/draft-' . $pdfToken . '.pdf', invoice_pdf_dir() . '/' . $invoiceId . '.pdf')) throw new RuntimeException('PDF eklenemedi.');
+                if (file_put_contents(invoice_pdf_dir() . '/' . $invoiceId . '.json', json_encode($pdfData, JSON_UNESCAPED_UNICODE | JSON_THROW_ON_ERROR), LOCK_EX) === false) throw new RuntimeException('PDF bilgileri saklanamadı.');
+            }
+            db()->commit();
+        } catch (Throwable $error) {
+            if (db()->inTransaction()) db()->rollBack();
+            // Legacy MyISAM tables do not roll back: remove only this failed new invoice.
+            if ($invoiceId) {
+                foreach (['pdf','json'] as $extension) { $file = storage_path('invoice-pdfs/' . $invoiceId . '.' . $extension); if (is_file($file)) unlink($file); }
+                db()->prepare('DELETE FROM faturadetay WHERE faturaID=?')->execute([$invoiceId]);
+                db()->prepare('DELETE FROM faturabaslik WHERE ID=?')->execute([$invoiceId]);
+            }
+            throw $error;
+        }
+        if ($pdfData) { unlink(invoice_pdf_dir() . '/draft-' . $pdfToken . '.pdf'); unset($_SESSION['invoice_pdf_drafts'][$pdfToken]); }
+        audit_log('insert', 'faturabaslik', $invoiceId, ['lines'=>count($calculated['lines'])]);
+        json_response(['saved'=>true, 'id'=>$invoiceId]);
+    }
+
     if ($action === 'invoice') {
         require_permission('table:faturabaslik');
         $invoiceId = max(0, (int) ($_GET['id'] ?? 0));
@@ -248,13 +331,19 @@ try {
             json_response(['error' => 'Invoice not found.'], 404);
         }
 
+        $pdfMetadata = storage_path('invoice-pdfs/' . $invoiceId . '.json');
+        if (is_file($pdfMetadata)) {
+            $source = json_decode((string)file_get_contents($pdfMetadata), true);
+            if (isset($source['saved_notes']) && $header['FaturaNotlar'] === mb_substr($source['saved_notes'], 0, 255, 'UTF-8')) $header['FaturaNotlar'] = $source['saved_notes'];
+        }
+
         $page = max(1, (int) ($_GET['page'] ?? 1));
         $allowedPageSizes = [50, 100, 250, 500, 1000];
         $requestedPageSize = (int) ($_GET['per_page'] ?? 250);
         $perPage = in_array($requestedPageSize, $allowedPageSizes, true) ? $requestedPageSize : 250;
         $offset = ($page - 1) * $perPage;
         $query = trim((string) ($_GET['q'] ?? ''));
-        $columns = ['ID', 'urunID', 'urunAD', 'miktar', 'urunEder', 'urunIndirim', 'urunKDV', 'urunKDVsizToplam', 'SatirToplami'];
+        $columns = ['ID', 'ISBN', 'urunAD', 'miktar', 'urunEder', 'urunIndirim', 'urunKDV', 'urunKDVsizToplam', 'SatirToplami'];
         $sort = (string) ($_GET['sort'] ?? 'ID');
         if (!in_array($sort, $columns, true)) $sort = 'ID';
         $direction = strtolower((string) ($_GET['dir'] ?? 'asc')) === 'desc' ? 'DESC' : 'ASC';
@@ -269,17 +358,13 @@ try {
         $countStatement->execute($params);
         $total = (int) $countStatement->fetchColumn();
         $sortExpression = match ($sort) {
-            'urunID' => 'product.`kitapadi`',
+            'ISBN' => '`ISBN`',
             'urunAD' => '`urunAD`',
             'SatirToplami' => '`SatirToplami`',
             default => 'fd.' . quoted_identifier($sort),
         };
         $select = "SELECT fd.`ID`,
-            CASE
-                WHEN fd.`urunID` IS NULL OR fd.`urunID` = 0 THEN CONVERT('—' USING utf8mb4)
-                WHEN product.`ID` IS NULL THEN CONVERT(CONCAT('Silinmiş ürün (#', fd.`urunID`, ')') USING utf8mb4)
-                ELSE CONVERT(product.`kitapadi` USING utf8mb4)
-            END AS `urunID`,
+            COALESCE(NULLIF(CONVERT(product.`isbn` USING utf8mb4), ''), CONVERT(fd.`urunBarKod` USING utf8mb4), '') AS `ISBN`,
             COALESCE(NULLIF(CONVERT(fd.`urunAD` USING utf8mb4), ''), NULLIF(CONVERT(product.`kitapadi` USING utf8mb4), ''), CONVERT('—' USING utf8mb4)) AS `urunAD`,
             fd.`miktar`, fd.`urunEder`, fd.`urunIndirim`, fd.`urunKDV`, fd.`urunKDVsizToplam`,
             ROUND(COALESCE(fd.`miktar`, 0) * COALESCE(fd.`urunEder`, 0) * (1 - COALESCE(fd.`urunIndirim`, 0) / 100) * (1 + COALESCE(fd.`urunKDV`, 0) / 100), 2) AS `SatirToplami`,
@@ -288,6 +373,7 @@ try {
         $statement->execute($params);
         json_response([
             'header' => $header,
+            'pdf_url' => invoice_pdf_url($invoiceId),
             'title' => 'Fatura ' . ($header['faturaNo'] !== '' ? $header['faturaNo'] : '#' . $invoiceId) . ' — ' . $header['Musteri'],
             'rows' => $statement->fetchAll(),
             'columns' => $columns,
@@ -349,6 +435,7 @@ try {
             'table' => $table,
             'label' => $config['label'],
             'fields' => $fields,
+            'currency' => setting_get('default_currency', 'TL'),
             'list_columns' => array_values(array_filter($config['list'], fn ($name) => isset($columns[$name]))),
             'transactional' => (bool) ($config['transactional'] ?? false),
             'row_actions' => $editorActions,
@@ -558,6 +645,7 @@ try {
         $statement = db()->prepare($sql);
         $statement->execute($params);
         $rows = $statement->fetchAll();
+        if ($table === 'faturabaslik') { foreach ($rows as &$row) $row['__pdf_url'] = invoice_pdf_url((int)$row['ID']); unset($row); }
         if ($table === 'asp_urun') {
             $metrics = product_metrics_for_ids(array_map(fn (array $row): int => (int) $row['ID'], $rows));
             $emptyMetrics = array_fill_keys(product_metric_columns(), 0);

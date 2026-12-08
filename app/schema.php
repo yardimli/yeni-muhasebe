@@ -26,7 +26,7 @@ return [
     'ureticiler' => ['label' => 'Üreticiler / Yayınevleri', 'group' => 'Stok', 'list' => ['ID','uretici','telefon','adres'], 'search' => ['uretici','telefon'], 'name' => 'uretici'],
     'urungruplari' => ['label' => 'Ürün Grupları', 'group' => 'Stok', 'list' => ['ID','grup'], 'name' => 'grup'],
 
-    'faturabaslik' => ['label' => 'Faturalar', 'group' => 'Satış / Alış', 'list' => ['ID','faturaNo','FaturaTarih','MusteriID','AliciAd','FaturaTuru','UrunSayisi','Toplam','odemeYapildi'], 'search' => ['faturaNo','AliciAd','AliciVergiNo','AliciTelefon'], 'relations' => ['MusteriID'=>['adresdefteri','FirmaAd'],'FaturaTuru'=>['faturaturleri','FaturaTuru'],'odemeKasaID'=>['kasa','Aciklama'],'odemeBankaID'=>['banka_kasa','aciklama']], 'transactional' => true, 'editor_hidden' => ['depoIslem'], 'money' => ['OnToplam','Indirim','KDV','Toplam']],
+    'faturabaslik' => ['label' => 'Faturalar', 'group' => 'Satış / Alış', 'list' => ['ID','faturaNo','FaturaTarih','AliciAd','FaturaTuru','UrunSayisi','Toplam','odemeYapildi'], 'search' => ['faturaNo','AliciAd','AliciVergiNo','AliciTelefon'], 'relations' => ['MusteriID'=>['adresdefteri','FirmaAd'],'FaturaTuru'=>['faturaturleri','FaturaTuru'],'odemeKasaID'=>['kasa','Aciklama'],'odemeBankaID'=>['banka_kasa','aciklama']], 'transactional' => true, 'editor_hidden' => ['depoIslem'], 'money' => ['OnToplam','Indirim','KDV','Toplam']],
     'faturaturleri' => ['label' => 'Fatura Türleri', 'group' => 'Satış / Alış', 'list' => ['ID','FaturaTuru','islemYon'], 'name' => 'FaturaTuru'],
 
     'kasa' => [
