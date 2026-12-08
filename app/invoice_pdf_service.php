@@ -33,7 +33,7 @@ function invoice_receiver_match(array $receiver, array $customers): ?array
         $rank = $candidate === $name && $name !== '' ? 100 : .6 * $similarity + .4 * $overlap;
         if ($name !== '' && $candidate !== '' && $rank > $score) {
             $score = $rank;
-            $best = ['id'=>(int)$customer['ID'], 'name'=>$customer['name'], 'method'=>$rank === 100 ? 'name_exact' : 'name_fuzzy', 'score'=>round($rank)];
+            $best = ['id'=>(int)$customer['ID'], 'name'=>$customer['name'], 'method'=>$rank === 100 ? 'name_exact' : 'name_fuzzy', 'score'=>round($rank, 2)];
         }
     }
     return $best;

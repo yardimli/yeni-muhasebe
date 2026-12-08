@@ -608,6 +608,10 @@
     picker.click();
   }
 
+  function shouldOfferInvoiceCariCreation(match) {
+    return !match || (match.method !== 'vergi_no' && Number(match.score) < 90);
+  }
+
   async function openNewInvoice(parentWin, imported = null) {
     const win = createWindow(`invoice-new:${Date.now()}`, 'Yeni Fatura', 1180, 760);
     win.loaded = true;
@@ -645,6 +649,32 @@
         const method = {vergi_no:'Vergi numarası', name_exact:'Tam ad', name_fuzzy:'En yakın ad'};
         const banner = document.createElement('div'); banner.className = 'shrink-0 border-b border-blue-200 bg-blue-50 p-3 text-sm';
         banner.textContent = `PDF: ${imported.header.faturaNo} · Alıcı: ${imported.header.AliciAd} · Vergi No: ${imported.header.AliciVergiNo} · ${match ? `${method[match.method]} eşleşmesi: ${match.name} (%${match.score})` : 'Cari bulunamadı; cari seçin.'} · ${lines.filter(line => line.urunID).length}/${lines.length} ürün eşleşti. ${(imported.warnings || []).join(' ')}`;
+        if (shouldOfferInvoiceCariCreation(match)) {
+          const createCari = document.createElement('button');
+          createCari.type = 'button'; createCari.className = 'toolbar-button ml-2';
+          createCari.textContent = '＋ Yeni Cari Oluştur'; createCari.dataset.createInvoiceCari = '';
+          createCari.disabled = !permissions.has('table:adresdefteri');
+          if (createCari.disabled) createCari.title = 'Cari oluşturmak için Cari Kartlar yetkisi gereklidir.';
+          createCari.onclick = () => openEditor('adresdefteri', 'Cari Kartlar', null, null, {
+            key: `invoice-cari:${win.key}`,
+            initialRecord: {FirmaAd: imported.header.AliciAd || '', VergiNo: imported.header.AliciVergiNo || '', VergiD: imported.header.AliciVergiD || '', Adres: imported.header.AliciAdres || '', Kisisel: 0},
+            onSaved: data => {
+              if (!win.el.isConnected) return;
+              const relation = form.querySelector('[name="MusteriID"]').closest('[data-relation]');
+              relation.querySelector('input[type="hidden"]').value = String(data.id);
+              const name = data.record.FirmaAd || imported.header.AliciAd;
+              const search = relation.querySelector('[data-relation-search]');
+              search.value = `#${data.id} — ${name}`;
+              relation.querySelector('[data-options]').classList.add('hidden');
+              search.dispatchEvent(new Event('change', {bubbles:true}));
+              win.dirty = true;
+              createCari.disabled = true; createCari.textContent = '✓ Yeni cari faturaya bağlandı';
+              const status = document.createElement('span'); status.className = 'ml-2 font-semibold';
+              status.textContent = `Seçilen cari: #${data.id} — ${name}`; banner.append(status);
+            }
+          });
+          banner.append(createCari);
+        }
         form.firstElementChild.after(banner);
       }
       await initializeRelations(form);
@@ -1200,7 +1230,7 @@
     scheduleSaveOpenWindows();
     try {
       const [metadata, recordData] = await Promise.all([api(`?action=metadata&table=${encodeURIComponent(table)}`), id ? api(`?action=record&table=${encodeURIComponent(table)}&id=${id}`) : Promise.resolve({record: {}})]);
-      const record = recordData.record;
+      const record = id ? recordData.record : {...recordData.record, ...(restoreOptions.initialRecord || {})};
       const fields = metadata.fields.map(field => `<div class="block ${/longtext|text/i.test(field.type) ? 'md:col-span-2' : ''}" data-field="${escapeHtml(field.name)}"><span class="mb-1 flex items-center gap-2 text-xs font-semibold text-slate-600"><span>${escapeHtml(field.name)}</span><span class="font-normal text-slate-400">${escapeHtml(field.type)}</span>${field.nullable ? '' : '<span class="text-red-500">*</span>'}</span>${inputForField(field, record[field.name], table)}${field.comment ? `<span class="mt-1 block text-xs text-slate-400">${escapeHtml(field.comment)}</span>` : ''}</div>`).join('');
       const deleteButton = id && ['adresdefteri', 'asp_urun'].includes(table) ? '<button class="toolbar-button bg-red-600 text-white hover:bg-red-700" type="button" data-delete-record>⌫ Sil</button>' : '';
       const editorActions = id && table === 'adresdefteri' ? (metadata.row_actions || []).map((action, index) => {
@@ -1232,6 +1262,7 @@
         try {
           const data = await api(`?action=save&table=${encodeURIComponent(table)}`, {method: 'POST', body: JSON.stringify({record: payload})});
           win.dirty = false; toast(`Kayıt #${data.id} kaydedildi.`);
+          if (restoreOptions.onSaved) restoreOptions.onSaved(data);
           if (parentWin?.kind === 'invoice') loadInvoice(parentWin);
           else if (parentWin) loadGrid(parentWin);
           closeWindow(win);
