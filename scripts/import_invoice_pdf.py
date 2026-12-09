@@ -15,6 +15,17 @@ def amount(text):
     return float(Decimal(match.group().replace('.', '').replace(',', '.')))
 
 
+def split_product_code(description):
+    description = description.strip()
+    code = re.match(r'([\d-]{8,20})\s+', description)
+    if code:
+        return code[1].replace('-', ''), description[code.end():].strip()
+    code = re.search(r'\s+([\d-]{8,20})$', description)
+    if code:
+        return code[1].replace('-', ''), description[:code.start()].strip()
+    return '', description
+
+
 def parse(path):
     with pdfplumber.open(path) as pdf:
         if len(pdf.pages) > 50:
@@ -28,6 +39,7 @@ def parse(path):
         receiver = re.search(r'Sayın\s*\n(.+?)\nVergi No\s*\n(\d{10,11})', right, re.S)
         if not receiver:
             raise ValueError('Alıcı ve vergi numarası okunamadı.')
+        tax_office = re.search(r'Vergi No\s*\n\d{10,11}\s*\(([^)\n]+)\)', right) or re.search(r'Vergi Dairesi[: ]*\n?([^\n]+)', right)
         receiver_lines = receiver[1].splitlines()
         # In this layout the recipient's company is bold; address is regular.
         words = page.extract_words(extra_attrs=['fontname'])
@@ -72,7 +84,7 @@ def parse(path):
                 end = (marker['top'] + markers[i+1]['top']) / 2 if i+1 < len(markers) else bottom
                 row = [w for w in body if top <= w['top'] < end]
                 description = ' '.join(w['text'] for w in row if product_x - 2 <= w['x0'] < qty_x - 8)
-                code = re.match(r'([\d-]{8,20})\s+', description)
+                barcode, product_name = split_product_code(description)
                 def cell(left, right):
                     return ' '.join(w['text'] for w in row if left <= w['x0'] < right)
                 qty = amount(cell(qty_x - 8, price_x - 25))
@@ -83,7 +95,7 @@ def parse(path):
                 discount = 0  # Resolve net/gross line totals against the invoice summary below.
                 if discount < -.01 or discount > 100:
                     raise ValueError('Satır tutarı çözümlenemedi.')
-                lines.append({'urunID':None, 'urunBarKod':code[1].replace('-','') if code else '', 'urunAD':description[code.end():] if code else description, 'miktar':qty,'urunEder':price,'urunKDV':tax,'urunIndirim':max(0,discount), 'pdf_total':total})
+                lines.append({'urunID':None, 'urunBarKod':barcode, 'urunAD':product_name, 'miktar':qty,'urunEder':price,'urunKDV':tax,'urunIndirim':max(0,discount), 'pdf_total':total})
         if not lines:
             raise ValueError('Fatura satırları okunamadı.')
         gross = sum(row['miktar'] * row['urunEder'] for row in lines)
@@ -98,7 +110,7 @@ def parse(path):
             if not -.001 <= row['urunIndirim'] <= 100:
                 raise ValueError('Satır indirimi çözümlenemedi.')
             row['urunIndirim'] = max(0, row['urunIndirim'])
-        return {'header':{'faturaNo':number[1], 'FaturaTarih':date+'T'+(dates[2] or '00:00:00'), 'FaturaVade':due+'T00:00:00', 'FaturaTuru':2 if re.search(r'Fatura Tipi\s*\nIADE', text) else 1, 'AliciAd':name, 'AliciVergiNo':receiver[2], 'AliciAdres':address, 'FaturaNotlar':notes}, 'lines':lines, 'totals':totals, 'currency':match[2]}
+        return {'header':{'faturaNo':number[1], 'FaturaTarih':date+'T'+(dates[2] or '00:00:00'), 'FaturaVade':due+'T00:00:00', 'FaturaTuru':2 if re.search(r'Fatura Tipi\s*\nIADE', text) else 1, 'AliciAd':name, 'AliciVergiNo':receiver[2], 'AliciVergiD':tax_office[1].strip() if tax_office else '', 'AliciAdres':address, 'FaturaNotlar':notes}, 'lines':lines, 'totals':totals, 'currency':match[2]}
 
 
 if __name__ == '__main__':

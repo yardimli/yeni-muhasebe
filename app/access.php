@@ -47,8 +47,12 @@ function can_access(string $permission, ?array $user = null): bool
     if (is_admin($user)) return true;
     foreach (menu_catalog() as $group => $items) {
         if (!isset($items[$permission])) continue;
+        // Preserve existing invoice grants after regrouping the navigation.
+        $menuAllowed = in_array('menu:' . $group, $user['permissions'] ?? [], true)
+            || (in_array($permission, ['table:faturabaslik', 'table:faturaturleri'], true)
+                && in_array('menu:Satış / Alış', $user['permissions'] ?? [], true));
         return empty($items[$permission]['admin'])
-            && in_array('menu:' . $group, $user['permissions'] ?? [], true)
+            && $menuAllowed
             && in_array($permission, $user['permissions'] ?? [], true);
     }
     return false;

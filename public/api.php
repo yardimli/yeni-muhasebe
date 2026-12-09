@@ -236,8 +236,14 @@ try {
         catch (InvalidArgumentException $error) { json_response(['error'=>$error->getMessage()], 422); }
     }
 
-    if (in_array($action, ['invoice_products', 'invoice_customer', 'invoice_create'], true)) {
+    if (in_array($action, ['invoice_products', 'invoice_customer', 'invoice_number_check', 'invoice_create'], true)) {
         require_permission('table:faturabaslik');
+        if ($action === 'invoice_number_check') {
+            $number = trim((string)($_GET['number'] ?? ''));
+            $statement = db()->prepare('SELECT ID FROM faturabaslik WHERE faturaNo=? LIMIT 1');
+            $statement->execute([$number]);
+            json_response(['duplicate_invoice_id'=>(int)($statement->fetchColumn() ?: 0)]);
+        }
         if ($action === 'invoice_products') {
             $query = trim((string)($_GET['q'] ?? ''));
             $statement = db()->prepare('SELECT ID, isbn, kitapadi, eder FROM asp_urun WHERE isbn LIKE ? OR kitapadi LIKE ? ORDER BY kitapadi, ID LIMIT 30');
@@ -265,6 +271,9 @@ try {
         $pdfToken = (string)($payload['pdf_token'] ?? '');
         $pdfData = $pdfToken !== '' ? invoice_pdf_draft($pdfToken) : null;
         if ($pdfData) {
+            $header['faturaNo'] = trim((string)($header['faturaNo'] ?? ''));
+            if ($header['faturaNo'] === '') json_response(['error'=>'Fatura numarası girin.'], 422);
+            if (!empty($pdfData['duplicate_invoice_id']) && $header['faturaNo'] === trim($pdfData['header']['faturaNo'])) json_response(['error'=>'Bu PDF için fatura numarasını değiştirmelisiniz. Aynı numarayla zorla içe aktarılamaz.'], 409);
             $duplicate = db()->prepare('SELECT ID FROM faturabaslik WHERE faturaNo=? LIMIT 1');
             $duplicate->execute([$header['faturaNo'] ?? '']);
             if ($duplicate->fetchColumn()) json_response(['error'=>'Bu fatura numarası zaten kayıtlı.'], 409);

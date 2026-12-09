@@ -82,6 +82,9 @@ $user = current_user();
                 <?php foreach (menu_catalog() as $group => $items):
                     $visible = array_filter($items, fn($item, $key) => can_access($key), ARRAY_FILTER_USE_BOTH);
                     if (!$visible) continue;
+                    if ($group === 'Fatura'): ?>
+                        <button type="button" data-open-table="faturabaslik" data-label="Faturalar" class="flex items-center px-3 text-sm hover:bg-slate-700">Fatura</button>
+                    <?php continue; endif;
                     $sections = [];
                     foreach ($visible as $key => $item) $sections[$item['subgroup'] ?? ''][$key] = $item;
                 ?>

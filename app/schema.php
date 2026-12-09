@@ -26,8 +26,7 @@ return [
     'ureticiler' => ['label' => 'Üreticiler / Yayınevleri', 'group' => 'Stok', 'list' => ['ID','uretici','telefon','adres'], 'search' => ['uretici','telefon'], 'name' => 'uretici'],
     'urungruplari' => ['label' => 'Ürün Grupları', 'group' => 'Stok', 'list' => ['ID','grup'], 'name' => 'grup'],
 
-    'faturabaslik' => ['label' => 'Faturalar', 'group' => 'Satış / Alış', 'list' => ['ID','faturaNo','FaturaTarih','AliciAd','FaturaTuru','UrunSayisi','Toplam','odemeYapildi'], 'search' => ['faturaNo','AliciAd','AliciVergiNo','AliciTelefon'], 'relations' => ['MusteriID'=>['adresdefteri','FirmaAd'],'FaturaTuru'=>['faturaturleri','FaturaTuru'],'odemeKasaID'=>['kasa','Aciklama'],'odemeBankaID'=>['banka_kasa','aciklama']], 'transactional' => true, 'editor_hidden' => ['depoIslem'], 'money' => ['OnToplam','Indirim','KDV','Toplam']],
-    'faturaturleri' => ['label' => 'Fatura Türleri', 'group' => 'Satış / Alış', 'list' => ['ID','FaturaTuru','islemYon'], 'name' => 'FaturaTuru'],
+    'faturabaslik' => ['label' => 'Faturalar', 'group' => 'Fatura', 'list' => ['ID','faturaNo','FaturaTarih','AliciAd','FaturaTuru','UrunSayisi','Toplam','odemeYapildi'], 'search' => ['faturaNo','AliciAd','AliciVergiNo','AliciTelefon'], 'relations' => ['MusteriID'=>['adresdefteri','FirmaAd'],'FaturaTuru'=>['faturaturleri','FaturaTuru'],'odemeKasaID'=>['kasa','Aciklama'],'odemeBankaID'=>['banka_kasa','aciklama']], 'transactional' => true, 'editor_hidden' => ['depoIslem'], 'money' => ['OnToplam','Indirim','KDV','Toplam']],
 
     'kasa' => [
         'label' => 'Kasa Hareketleri', 'group' => 'Finans',
@@ -44,6 +43,7 @@ return [
     'kategoriler' => ['label' => 'Finans Kategorileri', 'group' => 'Finans', 'list' => ['ID','kategori'], 'name' => 'kategori'],
     'cek_senet_kasa' => ['label' => 'Çek / Senet', 'group' => 'Finans', 'list' => ['ID','firmaID','cekNo','cek_senet','miktar','bas_tarih','vade_tarih','alindi','verildi','tahsil_et','ode'], 'search' => ['cekNo','aciklama'], 'relations' => ['firmaID'=>['adresdefteri','FirmaAd'],'banka_hesapID'=>['hesaplar','banka_hesapad'],'ciro_firmaID'=>['adresdefteri','FirmaAd'],'verilen_bankaID'=>['hesaplar','banka_hesapad']], 'transactional' => true, 'money' => ['miktar']],
 
+    'faturaturleri' => ['label' => 'Fatura Türleri', 'group' => 'Tanımlar', 'list' => ['ID','FaturaTuru','islemYon'], 'name' => 'FaturaTuru'],
     'ulkeler' => ['label' => 'Ülkeler', 'group' => 'Tanımlar', 'list' => ['ID','ulke'], 'name' => 'ulke'],
     'sehirler' => ['label' => 'Şehirler', 'group' => 'Tanımlar', 'list' => ['ID','sehir','ulkeID'], 'name' => 'sehir', 'relations' => ['ulkeID'=>['ulkeler','ulke']]],
     'ilceler' => ['label' => 'İlçeler', 'group' => 'Tanımlar', 'list' => ['ID','ilce','sehirID'], 'name' => 'ilce', 'relations' => ['sehirID'=>['sehirler','sehir']]],

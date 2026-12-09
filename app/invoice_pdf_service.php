@@ -94,7 +94,7 @@ function invoice_pdf_import(array $file): array
     if ($currency !== setting_get('default_currency', 'TL')) throw new InvalidArgumentException('PDF para birimi uygulama para biriminden farklı.');
     $duplicate = db()->prepare('SELECT ID FROM faturabaslik WHERE faturaNo=? LIMIT 1');
     $duplicate->execute([$data['header']['faturaNo']]);
-    if ($duplicate->fetchColumn()) throw new InvalidArgumentException('Bu fatura numarası zaten kayıtlı.');
+    $data['duplicate_invoice_id'] = (int)($duplicate->fetchColumn() ?: 0);
     $token = bin2hex(random_bytes(24));
     $path = invoice_pdf_dir() . '/draft-' . $token . '.pdf';
     if (!move_uploaded_file($temp, $path)) throw new RuntimeException('PDF saklanamadı.');

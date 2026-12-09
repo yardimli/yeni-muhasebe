@@ -579,6 +579,19 @@
     return field ? Number(row?.[field] || 0) : 0;
   }
 
+  function invoiceProductButton(productId) {
+    const id = Number(productId);
+    return `<button type="button" data-open-invoice-product="${id > 0 ? id : ''}" class="mr-2 inline-flex h-6 w-6 shrink-0 items-center justify-center rounded border border-slate-300 bg-white font-semibold text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:opacity-40" title="${id > 0 ? 'Ürün kartını aç' : 'Bu satır bir ürüne bağlı değil'}" aria-label="Ürün kartını aç" ${id > 0 ? '' : 'disabled'}>+</button>`;
+  }
+
+  function bindInvoiceProductButtons(container) {
+    container.querySelectorAll('[data-open-invoice-product]').forEach(button => button.onclick = event => {
+      event.stopPropagation();
+      const id = Number(button.dataset.openInvoiceProduct);
+      if (id > 0) openEditor('asp_urun', 'Ürünler / Kitaplar', id, null);
+    });
+  }
+
   function invoiceDraftTotals(lines) {
     const round = value => Math.round((value + Number.EPSILON) * 100) / 100;
     return lines.reduce((totals, line) => {
@@ -596,14 +609,23 @@
     picker.onchange = async () => {
       const file = picker.files[0]; if (!file) return;
       button.disabled = true;
+      const loading = document.createElement('dialog');
+      loading.className = 'invoice-import-loading';
+      loading.setAttribute('aria-label', 'PDF içe aktarılıyor');
+      loading.innerHTML = '<div class="invoice-import-loading-card" role="status" aria-live="polite" aria-busy="true"><span class="invoice-import-spinner" aria-hidden="true"></span><strong>PDF yükleniyor ve işleniyor…</strong><span>Lütfen bekleyin.</span></div>';
+      loading.addEventListener('cancel', event => event.preventDefault());
+      document.body.append(loading);
+      loading.showModal();
+      let importError = null;
       try {
         const body = new FormData(); body.append('pdf', file);
         const response = await fetch('api.php?action=invoice_pdf_import', {method:'POST', headers:{'X-CSRF-Token':csrf, Accept:'application/json'}, body});
         const data = await response.json();
         if (!response.ok) throw new Error(data.error || 'PDF içe aktarılamadı.');
         await openNewInvoice(parentWin, data);
-      } catch (error) { toast(error.message, 'error'); }
-      finally { button.disabled = false; }
+      } catch (error) { importError = error; }
+      finally { loading.close(); loading.remove(); button.disabled = false; }
+      if (importError) toast(importError.message, 'error');
     };
     picker.click();
   }
@@ -629,14 +651,14 @@
         <div class="shrink-0 border-b border-slate-300 bg-white p-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4">
           <label>Fatura No<input name="faturaNo" class="form-input" maxlength="45"></label>
           <div><label>Tarih<input name="FaturaTarih" type="datetime-local" step="1" class="form-input" required value="${date}"></label><label>Vade<input name="FaturaVade" type="datetime-local" step="1" class="form-input" required value="${date}"></label></div>
-          <div>Cari / Alıcı${customerField}<strong data-customer-name></strong></div>
+          <div>Cari / Alıcı${customerField}<strong data-customer-name></strong><div class="mt-2 text-xs"><span class="text-slate-500">Vergi No: </span><span data-customer-tax-number>—</span></div><div class="text-xs"><span class="text-slate-500">Vergi Dairesi: </span><span data-customer-tax-office>—</span></div></div>
           <div>Tür / Ödeme${typeField}<select name="odemeYapildi" class="form-input"><option value="0">Ödenmedi</option><option value="1">Ödendi</option></select></div>
           <div class="md:col-span-2"><span class="block text-xs text-slate-500">Teslimat adresi</span><span data-address>—</span></div>
           <div class="text-right tabular-nums"><span class="block text-xs text-slate-500">Ara toplam / İndirim / KDV</span><span data-subtotals></span></div>
           <div class="rounded bg-emerald-50 px-3 py-1 text-right tabular-nums text-emerald-800"><span class="block text-xs">Genel Toplam</span><strong class="text-lg" data-total></strong></div>
           <label class="md:col-span-4">Notlar<textarea name="FaturaNotlar" class="form-input" ${imported ? '' : 'maxlength="255"'}></textarea></label>
         </div>
-        <div class="min-h-0 flex-1 overflow-auto bg-white"><table class="min-w-full border-collapse"><thead><tr class="bg-slate-200 text-left text-xs">${['ISBN','Ürün / Kitap','Miktar','Birim Fiyat','İndirim %','KDV %','Satır Toplamı',''].map(label => `<th class="p-2 border-b border-r border-slate-300">${label}</th>`).join('')}</tr></thead><tbody data-lines></tbody></table>
+        <div class="min-h-0 flex-1 overflow-auto bg-white"><table class="invoice-line-table min-w-full border-collapse"><thead><tr class="bg-slate-200 text-left text-xs">${['No','ISBN','Ürün / Kitap','Miktar','Birim Fiyat','İndirim %','KDV %','Satır Toplamı',''].map(label => `<th class="p-2 border-b border-r border-slate-300">${label}</th>`).join('')}</tr></thead><tbody data-lines></tbody></table>
           <div class="relative p-2"><input class="form-input" data-product-search placeholder="ISBN veya ürün adı ile yeni satır ekle…" autocomplete="off" role="combobox" aria-label="ISBN veya ürün adı" aria-expanded="false"><div data-product-results role="listbox" class="hidden border border-slate-300 bg-white shadow-lg"></div></div>
         </div><div class="shrink-0 border-t border-slate-300 bg-slate-100 p-3 text-sm text-slate-500" data-line-count></div>
       </form>`;
@@ -677,6 +699,37 @@
         }
         form.firstElementChild.after(banner);
       }
+      const invoiceNumber = form.elements.namedItem('faturaNo');
+      const numberWarning = document.createElement('span');
+      numberWarning.className = 'block mt-1 text-xs text-red-700'; numberWarning.setAttribute('role', 'status');
+      numberWarning.dataset.invoiceNumberWarning = ''; invoiceNumber.after(numberWarning);
+      let numberCheckVersion = 0, numberCheckTimer;
+      const showNumberWarning = message => { numberWarning.textContent = message; invoiceNumber.setCustomValidity(message); };
+      const duplicateMessage = 'Bu fatura numarası zaten kayıtlı. İçe aktarmak için farklı, kullanılmamış bir numara girin; aynı numarayla zorla içe aktarılamaz.';
+      const checkInvoiceNumber = async () => {
+        if (!imported) return true;
+        const number = invoiceNumber.value.trim(), version = ++numberCheckVersion;
+        if (!number) { showNumberWarning('Fatura numarası girin.'); return false; }
+        if (imported.duplicate_invoice_id && number === imported.header.faturaNo.trim()) { showNumberWarning(duplicateMessage); return false; }
+        try {
+          const result = await api(`?action=invoice_number_check&number=${encodeURIComponent(number)}`);
+          if (version !== numberCheckVersion || number !== invoiceNumber.value.trim()) return false;
+          showNumberWarning(result.duplicate_invoice_id ? duplicateMessage : '');
+          return !result.duplicate_invoice_id;
+        } catch (error) {
+          if (version === numberCheckVersion) { numberWarning.textContent = 'Fatura numarası kontrol edilemedi. Tekrar deneyin.'; invoiceNumber.setCustomValidity(''); }
+          return false;
+        }
+      };
+      if (imported) {
+        invoiceNumber.required = true;
+        if (imported.duplicate_invoice_id) showNumberWarning(duplicateMessage);
+        invoiceNumber.addEventListener('input', () => {
+          numberCheckVersion++; clearTimeout(numberCheckTimer); invoiceNumber.setCustomValidity('');
+          numberWarning.textContent = 'Fatura numarası kontrol ediliyor…';
+          numberCheckTimer = setTimeout(checkInvoiceNumber, 300);
+        });
+      }
       await initializeRelations(form);
       form.querySelector('[data-cancel]').onclick = () => closeWindow(win);
       form.addEventListener('input', () => { win.dirty = true; });
@@ -684,10 +737,14 @@
       const clearCustomer = () => {
         form.querySelector('[data-customer-name]').textContent = '';
         form.querySelector('[data-address]').textContent = '—';
+        form.querySelector('[data-customer-tax-number]').textContent = '—';
+        form.querySelector('[data-customer-tax-office]').textContent = '—';
       };
       if (imported) {
         form.querySelector('[data-customer-name]').textContent = imported.header.AliciAd;
         form.querySelector('[data-address]').textContent = imported.header.AliciAdres || '—';
+        form.querySelector('[data-customer-tax-number]').textContent = imported.header.AliciVergiNo || '—';
+        form.querySelector('[data-customer-tax-office]').textContent = imported.header.AliciVergiD || '—';
       }
       customer.closest('[data-relation]').addEventListener('input', clearCustomer);
       customer.closest('[data-relation]').addEventListener('change', async () => {
@@ -698,6 +755,8 @@
           const data = await api(`?action=invoice_customer&id=${encodeURIComponent(id)}`);
           if (id !== customer.value || !data.record) return;
           form.querySelector('[data-customer-name]').textContent = data.record.AliciAd;
+          form.querySelector('[data-customer-tax-number]').textContent = data.record.AliciVergiNo || '—';
+          form.querySelector('[data-customer-tax-office]').textContent = data.record.AliciVergiD || '—';
           form.querySelector('[data-address]').textContent = [data.record.AliciAdres, data.record.AliciIlce, data.record.AliciSehir].filter(Boolean).join(' / ');
         } catch (error) { toast(error.message, 'error'); }
       });
@@ -710,13 +769,14 @@
       };
       const renderLines = () => {
         const body = form.querySelector('[data-lines]');
-        body.innerHTML = lines.map((line, index) => `<tr data-line="${index}" class="border-b border-slate-200 hover:bg-blue-50"><td class="p-2 text-xs">${escapeHtml(line.urunBarKod)}</td><td class="p-2"><input aria-label="Ürün adı" data-line-field="urunAD" class="form-input" value="${escapeHtml(line.urunAD)}" required maxlength="255"></td>${['miktar','urunEder','urunIndirim','urunKDV'].map(key => `<td class="p-1"><input aria-label="${key}" data-line-field="${key}" type="number" class="form-input text-right" style="min-width:75px" required min="${key === 'miktar' ? 1 : 0}" ${['urunIndirim','urunKDV'].includes(key) ? 'max="100"' : ''} step="${key === 'urunEder' ? '0.01' : '1'}" value="${line[key]}"></td>`).join('')}<td data-line-total class="p-2 text-right whitespace-nowrap"></td><td><button type="button" data-remove class="toolbar-button" aria-label="Satırı kaldır">×</button></td></tr>`).join('');
+        body.innerHTML = lines.map((line, index) => `<tr data-line="${index}" class="border-b border-slate-200 hover:bg-blue-50"><td class="p-2 text-xs text-right tabular-nums">${index + 1}</td><td class="p-2 text-xs whitespace-nowrap">${invoiceProductButton(line.urunID)}${escapeHtml(line.urunBarKod)}</td><td class="p-2"><input aria-label="Ürün adı" data-line-field="urunAD" class="form-input" value="${escapeHtml(line.urunAD)}" required maxlength="255"></td>${['miktar','urunEder','urunIndirim','urunKDV'].map(key => `<td class="p-1"><input aria-label="${key}" data-line-field="${key}" type="number" class="form-input text-right" style="min-width:75px" required min="${key === 'miktar' ? 1 : 0}" ${['urunIndirim','urunKDV'].includes(key) ? 'max="100"' : ''} step="${key === 'urunEder' ? '0.01' : '1'}" value="${line[key]}"></td>`).join('')}<td data-line-total class="p-2 text-right whitespace-nowrap"></td><td><button type="button" data-remove class="toolbar-button" aria-label="Satırı kaldır">×</button></td></tr>`).join('');
         body.querySelectorAll('[data-line]').forEach(row => {
           const index = Number(row.dataset.line);
           row.querySelectorAll('[data-line-field]').forEach(input => input.oninput = () => { lines[index][input.dataset.lineField] = input.dataset.lineField === 'urunAD' ? input.value : Number(input.value); updateTotals(); });
           row.querySelector('[data-remove]').onclick = () => { lines.splice(index, 1); win.dirty = true; renderLines(); };
-          row.ondblclick = () => { if (lines[index].urunID) openEditor('asp_urun', 'Ürünler / Kitaplar', lines[index].urunID, null); };
+
         });
+        bindInvoiceProductButtons(body);
         updateTotals();
       };
       const search = form.querySelector('[data-product-search]');
@@ -771,6 +831,8 @@
         if (search.value.trim()) { toast('Arama alanındaki ürünü Enter ile ekleyin veya aramayı temizleyin.', 'error'); search.focus(); return; }
         const button = form.querySelector('[type="submit"]'); button.disabled = true;
         try {
+          clearTimeout(numberCheckTimer);
+          if (!await checkInvoiceNumber()) { button.disabled = false; invoiceNumber.focus(); invoiceNumber.reportValidity(); return; }
           const data = await api('?action=invoice_create', {method:'POST', body:JSON.stringify({header:Object.fromEntries(new FormData(form)), lines, pdf_token:imported?.pdf_token || ''})});
           win.dirty = false; closeWindow(win);
           if (parentWin?.kind === 'table') loadGrid(parentWin);
@@ -827,17 +889,13 @@
         win.body.querySelector('[data-edit-header]').after(link);
       }
       const address = [h.AliciAdres, h.AliciIlce, h.AliciSehir].filter(Boolean).join(' / ') || '—';
-      win.body.querySelector('[data-invoice-header]').innerHTML = `<div class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4"><div><span class="block text-xs text-slate-500">Fatura No / ID</span><strong>${escapeHtml(h.faturaNo || '—')} <span class="font-normal text-slate-400">#${escapeHtml(h.ID)}</span></strong></div><div><span class="block text-xs text-slate-500">Tarih / Vade</span><strong>${escapeHtml(h.FaturaTarih || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.FaturaVade || '')}</span></div><div><span class="block text-xs text-slate-500">Cari / Alıcı</span><strong>${escapeHtml(h.Musteri || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.AliciTelefon || '')}</span></div><div><span class="block text-xs text-slate-500">Tür / Ödeme</span><strong>${escapeHtml(h.FaturaTuruAdi || '—')}</strong><span class="ml-2 text-xs text-slate-500">${Number(h.odemeYapildi) ? 'Ödendi' : 'Ödenmedi'}</span></div><div class="md:col-span-2"><span class="block text-xs text-slate-500">Teslimat adresi</span><span>${escapeHtml(address)}</span></div><div class="text-right tabular-nums"><span class="block text-xs text-slate-500">Ara toplam / İndirim / KDV</span><span>${invoiceMoney(h.OnToplam, data.currency)} / ${invoiceMoney(h.Indirim, data.currency)} / ${invoiceMoney(h.KDV, data.currency)}</span></div><div class="rounded bg-emerald-50 px-3 py-1 text-right tabular-nums text-emerald-800"><span class="block text-xs">Genel Toplam</span><strong class="text-lg">${invoiceMoney(h.Toplam, data.currency)}</strong></div>${h.FaturaNotlar ? `<div class="md:col-span-4"><span class="block text-xs text-slate-500">Notlar</span><span>${escapeHtml(h.FaturaNotlar)}</span></div>` : ''}</div>`;
+      win.body.querySelector('[data-invoice-header]').innerHTML = `<div class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4"><div><span class="block text-xs text-slate-500">Fatura No / ID</span><strong>${escapeHtml(h.faturaNo || '—')} <span class="font-normal text-slate-400">#${escapeHtml(h.ID)}</span></strong></div><div><span class="block text-xs text-slate-500">Tarih / Vade</span><strong>${escapeHtml(h.FaturaTarih || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.FaturaVade || '')}</span></div><div><span class="block text-xs text-slate-500">Cari / Alıcı</span><strong>${escapeHtml(h.Musteri || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.AliciTelefon || '')}</span><div class="mt-2 text-xs"><span class="text-slate-500">Vergi No: </span><span>${escapeHtml(h.AliciVergiNo || '—')}</span></div><div class="text-xs"><span class="text-slate-500">Vergi Dairesi: </span><span>${escapeHtml(h.AliciVergiD || '—')}</span></div></div><div><span class="block text-xs text-slate-500">Tür / Ödeme</span><strong>${escapeHtml(h.FaturaTuruAdi || '—')}</strong><span class="ml-2 text-xs text-slate-500">${Number(h.odemeYapildi) ? 'Ödendi' : 'Ödenmedi'}</span></div><div class="md:col-span-2"><span class="block text-xs text-slate-500">Teslimat adresi</span><span>${escapeHtml(address)}</span></div><div class="text-right tabular-nums"><span class="block text-xs text-slate-500">Ara toplam / İndirim / KDV</span><span>${invoiceMoney(h.OnToplam, data.currency)} / ${invoiceMoney(h.Indirim, data.currency)} / ${invoiceMoney(h.KDV, data.currency)}</span></div><div class="rounded bg-emerald-50 px-3 py-1 text-right tabular-nums text-emerald-800"><span class="block text-xs">Genel Toplam</span><strong class="text-lg">${invoiceMoney(h.Toplam, data.currency)}</strong></div>${h.FaturaNotlar ? `<div class="md:col-span-4"><span class="block text-xs text-slate-500">Notlar</span><span>${escapeHtml(h.FaturaNotlar)}</span></div>` : ''}</div>`;
       const moneyColumns = moneyColumnSet(data);
       const header = data.columns.map(column => `<th data-sort="${escapeHtml(column)}" class="sticky top-0 cursor-pointer whitespace-nowrap border-b border-r border-slate-300 bg-slate-200 px-3 py-2 ${moneyColumns.has(column) ? 'text-right' : 'text-left'} text-xs font-semibold text-slate-700 hover:bg-slate-300">${escapeHtml(column)}${data.sort === column ? (data.dir === 'asc' ? ' ↑' : ' ↓') : ''}</th>`).join('');
-      const rows = data.rows.map(row => `<tr data-id="${escapeHtml(row.ID)}" class="cursor-pointer border-b border-slate-200 hover:bg-blue-50">${data.columns.map(column => { const value=moneyColumns.has(column)?formatMoney(row[column],data.currency):String(row[column]??''); return `<td class="max-w-80 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${moneyColumns.has(column)?' text-right tabular-nums':''}" title="${escapeHtml(value)}">${escapeHtml(value)}</td>`; }).join('')}</tr>`).join('');
-      grid.innerHTML = `<table class="min-w-full border-collapse"><thead><tr>${header}</tr></thead><tbody>${rows || `<tr><td colspan="${data.columns.length}" class="p-10 text-center text-sm text-slate-500">Fatura satırı bulunamadı.</td></tr>`}</tbody></table>`;
+      const rows = data.rows.map((row, index) => `<tr data-id="${escapeHtml(row.ID)}" class="border-b border-slate-200 hover:bg-blue-50"><td class="border-r border-slate-100 px-3 py-2 text-xs text-right tabular-nums">${(data.page - 1) * data.per_page + index + 1}</td>${data.columns.map(column => { const value=moneyColumns.has(column)?formatMoney(row[column],data.currency):String(row[column]??''); return `<td class="max-w-80 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${moneyColumns.has(column)?' text-right tabular-nums':''}" title="${escapeHtml(value)}">${column === 'ISBN' ? invoiceProductButton(row.__urunID) : ''}${escapeHtml(value)}</td>`; }).join('')}</tr>`).join('');
+      grid.innerHTML = `<table class="invoice-line-table min-w-full border-collapse"><thead><tr><th class="border-b border-r border-slate-300 px-3 py-2 text-xs text-right font-semibold text-slate-700">No</th>${header}</tr></thead><tbody>${rows || `<tr><td colspan="${data.columns.length + 1}" class="p-10 text-center text-sm text-slate-500">Fatura satırı bulunamadı.</td></tr>`}</tbody></table>`;
       grid.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => { const name = th.dataset.sort; s.dir = s.sort === name && s.dir === 'asc' ? 'desc' : 'asc'; s.sort = name; s.page = 1; scheduleSaveOpenWindows(); loadInvoice(win); });
-      grid.querySelectorAll('tr[data-id]').forEach(row => row.ondblclick = () => {
-        const productId = Number(data.rows.find(item => Number(item.ID) === Number(row.dataset.id))?.__urunID);
-        if (productId > 0) openEditor('asp_urun', 'Ürünler / Kitaplar', productId, null);
-        else toast('Bu satır bir ürüne bağlı değil.');
-      });
+      bindInvoiceProductButtons(grid);
       const firstVisible = data.total === 0 ? 0 : ((data.page - 1) * data.per_page) + 1;
       const lastVisible = data.total === 0 ? 0 : firstVisible + data.rows.length - 1;
       win.body.querySelector('[data-summary]').textContent = `${firstVisible.toLocaleString('tr-TR')}–${lastVisible.toLocaleString('tr-TR')} / ${data.total.toLocaleString('tr-TR')} fatura satırı`;
