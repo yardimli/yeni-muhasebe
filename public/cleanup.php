@@ -193,6 +193,9 @@ function cleanup_result_label(string $key): string
     <meta charset="utf-8">
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>Veri Temizleme — Cinius Muhasebe</title>
+    <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+    <link rel="icon" type="image/png" href="assets/favicon.png" sizes="256x256">
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" sizes="180x180">
     <link rel="stylesheet" href="<?= h(app_asset_url('app.css')) ?>">
 </head>
 <body class="min-h-screen bg-slate-100 text-slate-900">

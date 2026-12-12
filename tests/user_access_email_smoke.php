@@ -21,6 +21,10 @@ try {
     check(can_access('table:adresdefteri', $user), 'Selected menu denied.');
     check(!can_access('table:asp_urun', $user) && !can_access('users', $user), 'Unselected/admin menu granted.');
     check(!can_access('table:adresdefteri', array_replace($user, ['permissions'=>['table:adresdefteri']])), 'Parent menu permission bypassed.');
+    $parasutUser = array_replace($user, ['permissions'=>['menu:Paraşüt', 'parasut:products', 'parasut:invoices', 'parasut:settings']]);
+    check(can_access('parasut:products', $parasutUser) && can_access('parasut:invoices', $parasutUser), 'Paraşüt grants denied.');
+    check(!can_access('parasut:settings', $parasutUser), 'Paraşüt credentials exposed to non-admin.');
+    check(!can_access('parasut:products', array_replace($user, ['permissions'=>['parasut:products']])), 'Paraşüt parent permission bypassed.');
     $GLOBALS['test_user'] = $user;
     check(can_lookup('sehirler','sehir'), 'Required editor lookup denied.');
     check(!can_lookup('asp_urun','kitapadi'), 'Unrelated lookup granted.');

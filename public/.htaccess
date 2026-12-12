@@ -1,0 +1,2 @@
+RewriteEngine On
+RewriteRule ^oauth/callback/?$ parasut_callback.php [L,QSA]

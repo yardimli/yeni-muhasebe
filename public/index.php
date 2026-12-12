@@ -1,6 +1,13 @@
 <?php
 declare(strict_types=1);
 
+// PHP's built-in server (and front-controller deployments) resolve this clean
+// URL through index.php. Apache routes it directly via public/.htaccess.
+if (in_array(parse_url($_SERVER['REQUEST_URI'] ?? '', PHP_URL_PATH), ['/oauth/callback', '/oauth/callback/'], true)) {
+    require __DIR__ . '/parasut_callback.php';
+    exit;
+}
+
 require __DIR__ . '/../app/bootstrap.php';
 $schema = require APP_ROOT . '/app/schema.php';
 $businessReports = require APP_ROOT . '/app/business_reports.php';
@@ -51,6 +58,9 @@ $user = current_user();
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <meta name="csrf-token" content="<?= h(csrf_token()) ?>">
     <title><?= h(env_value('APP_NAME', 'Cinius Muhasebe')) ?></title>
+    <link rel="icon" href="favicon.ico" sizes="16x16 32x32 48x48">
+    <link rel="icon" type="image/png" href="assets/favicon.png" sizes="256x256">
+    <link rel="apple-touch-icon" href="assets/apple-touch-icon.png" sizes="180x180">
     <link rel="stylesheet" href="<?= h(app_asset_url('app.css')) ?>">
     <style>.report-submenu{display:none;position:absolute;left:100%;top:-.25rem;min-width:18rem;border:1px solid #475569;border-radius:.25rem;background:#1e293b;padding:.25rem 0;box-shadow:0 20px 25px -5px rgba(0,0,0,.25)}.report-group:hover>.report-submenu{display:block}</style>
 </head>
@@ -123,6 +133,9 @@ $user = current_user();
     <div id="toast-region" class="fixed bottom-14 right-4 z-[20000] flex w-80 flex-col gap-2"></div>
     <script id="access-permissions" type="application/json"><?= json_encode(array_values(array_filter(array_merge(...array_values(array_map('array_keys', menu_catalog()))), 'can_access')), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
     <script src="<?= h(app_asset_url('app.js')) ?>" defer></script>
+    <?php if (isset($_SESSION['parasut_notice'])): ?>
+    <script id="parasut-notice" type="application/json"><?= json_encode($_SESSION['parasut_notice'], JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
+    <?php unset($_SESSION['parasut_notice']); endif; ?>
 <?php endif; ?>
 </body>
 </html>

@@ -472,6 +472,245 @@
     win.body.querySelector('[data-print]').onclick = event => printWindowTable(win, event.currentTarget);
   }
 
+  async function parasutApi(action, body = null, query = {}) {
+    const response = await fetch(`parasut_api.php?${new URLSearchParams({action, ...query})}`, {
+      method: body === null ? 'GET' : 'POST', cache: 'no-store',
+      headers: {'Accept': 'application/json', ...(body === null ? {} : {'Content-Type': 'application/json', 'X-CSRF-Token': csrf})},
+      ...(body === null ? {} : {body: JSON.stringify(body)})
+    });
+    const data = await response.json().catch(() => ({error: 'Sunucu yanıtı okunamadı.'}));
+    if (!response.ok) throw new Error(data.error || 'Paraşüt işlemi başarısız.');
+    return data;
+  }
+
+  async function openParasutSettings() {
+    const win = createWindow('parasut-settings', 'Paraşüt — Bağlantı / API Ayarları', 720, 720);
+    if (!win) return;
+    try {
+      const data = await parasutApi('settings');
+      const suggested = new URL('/oauth/callback', location.origin).href;
+      win.body.innerHTML = `<form class="flex h-full flex-col"><div class="flex-1 overflow-auto space-y-4 p-5">
+        <p class="rounded border p-3 text-sm" data-status>${data.connected ? 'Hesap bağlı.' : 'Hesap henüz bağlı değil.'} Firma ID: ${escapeHtml(data.company_id || 'Seçilmedi')}</p>
+        <label class="block text-sm">Client ID / API anahtarı<input class="form-input" name="client_id" required maxlength="255" value="${escapeHtml(data.client_id)}"></label>
+        <label class="block text-sm">Client Secret<input class="form-input" type="password" name="client_secret" autocomplete="new-password" placeholder="${data.has_secret ? 'Kayıtlı — değiştirmek için girin' : 'Confidential client için gerekli'}"><span class="text-xs text-slate-500">Boş bırakırsanız kayıtlı secret korunur. Secret ve tokenlar tarayıcıya geri gönderilmez.</span></label>
+        <label class="block text-sm">Callback URL<input class="form-input" name="callback_url" type="url" required value="${escapeHtml(data.callback_url || suggested)}"><span class="text-xs text-slate-500">Paraşüt’te kayıtlı adresle birebir aynı olmalı. Önerilen adres: ${escapeHtml(suggested)}</span></label>
+        <label class="block text-sm">OAuth yöntemi<select class="form-input" name="auth_mode"><option value="pkce" ${data.auth_mode === 'pkce' ? 'selected' : ''}>DevHub — Authorization Code + PKCE</option><option value="legacy" ${data.auth_mode === 'legacy' ? 'selected' : ''}>Eski API istemcisi — api.parasut.com OAuth</option></select></label>
+        <label class="block text-sm">Firma ID<input class="form-input" name="company_id" inputmode="numeric" pattern="[1-9][0-9]*" value="${escapeHtml(data.company_id)}" placeholder="Bağlandıktan sonra firma listesinden seçebilirsiniz"></label>
+        <div class="flex flex-wrap gap-2"><button class="toolbar-button" type="button" data-companies>Firmaları Getir</button><select class="form-input hidden" aria-label="Paraşüt firması" data-company-list></select></div>
+        <p class="text-xs text-slate-500">Ayar değişiklikleri mevcut bağlantıyı sıfırlar. Kaydettikten sonra hesabı yeniden bağlayın. Ürün eşleştirmeleri firma bazında korunur.</p>
+        <p class="text-sm text-red-700" data-error role="alert"></p>
+        </div><div class="flex flex-wrap justify-end gap-2 border-t p-3"><button class="toolbar-button" type="button" data-disconnect>Bağlantıyı Kaldır</button><button class="toolbar-button" type="submit">Kaydet</button><button class="toolbar-button" type="button" data-connect>Kaydet ve Paraşüt’e Bağlan</button></div></form>`;
+      const form = win.body.querySelector('form'), error = form.querySelector('[data-error]');
+      const save = async () => {
+        if (!form.reportValidity()) return false;
+        const saved = await parasutApi('save_settings', Object.fromEntries(new FormData(form)));
+        win.dirty = false; form.elements.client_secret.value = '';
+        form.elements.client_secret.placeholder = saved.has_secret ? 'Kayıtlı — değiştirmek için girin' : 'Confidential client için gerekli';
+        form.querySelector('[data-status]').textContent = saved.connected ? 'Hesap bağlı.' : 'Ayarlar kaydedildi. Hesabı bağlayın.';
+        return true;
+      };
+      let busy = false;
+      const run = async task => {
+        if (busy) return;
+        busy = true; error.textContent = ''; form.querySelectorAll('button').forEach(button => button.disabled = true);
+        try { await task(); } catch (failure) { error.textContent = failure.message; }
+        finally { busy = false; form.querySelectorAll('button').forEach(button => button.disabled = false); }
+      };
+      form.oninput = () => { win.dirty = true; };
+      form.onsubmit = event => { event.preventDefault(); run(save); };
+      form.querySelector('[data-connect]').onclick = () => run(async () => { if (await save()) { const result = await parasutApi('authorize', {}); location.assign(result.url); } });
+      form.querySelector('[data-disconnect]').onclick = () => run(async () => { await parasutApi('disconnect', {}); form.querySelector('[data-status]').textContent = 'Yerel bağlantı kaldırıldı.'; });
+      form.querySelector('[data-companies]').onclick = () => run(async () => {
+        const result = await parasutApi('companies');
+        const select = form.querySelector('[data-company-list]');
+        select.innerHTML = '<option value="">Firma seçin…</option>' + result.companies.map(company => `<option value="${escapeHtml(company.id)}">${escapeHtml(company.name)} (#${escapeHtml(company.id)})</option>`).join('');
+        select.classList.remove('hidden');
+        if (!result.companies.length) error.textContent = 'Bu hesap için firma bulunamadı.';
+        select.onchange = () => { if (select.value) { form.elements.company_id.value = select.value; win.dirty = true; } };
+      });
+    } catch (error) { win.body.innerHTML = `<div class="p-5 text-red-700" role="alert">${escapeHtml(error.message)}</div>`; }
+  }
+
+  function openParasutSyncPreview(plan) {
+    const win = createWindow(`parasut-sync:${plan.plan_id}`, 'Paraşüt — Aktarım Önizlemesi', 1000, 700);
+    if (!win) return;
+    win.body.innerHTML = `<div class="flex h-full flex-col"><div class="space-y-2 border-b p-3 text-sm"><p><strong>${plan.total} ürün</strong> Paraşüt’e gönderilecek. Eşleşen stok kodları güncellenir; bulunmayanlar oluşturulur. Kod olarak barkod/ISBN kullanılır. Boş veya katalogda tekrarlanan barkod/ISBN aktarılmaz.</p><p>KDV dahil yerel satış fiyatı, seçilen KDV ile KDV hariç API fiyatına çevrilir. Alış fiyatı 0; stok miktarları gönderilmez.</p><div class="flex gap-2"><button class="toolbar-button" data-start>Aktarımı Başlat</button><button class="toolbar-button" data-stop disabled>Duraklat</button><span class="ml-auto" data-progress aria-live="polite">Hazır</span></div><p class="text-red-700" data-error role="alert"></p></div><div class="min-h-0 flex-1 overflow-auto"><table class="w-full text-sm"><thead><tr class="bg-slate-200"><th class="p-2 text-left">Kod</th><th class="p-2 text-left">Ürün</th><th class="p-2 text-right">KDV dahil fiyat</th><th class="p-2 text-right">API fiyatı</th><th class="p-2 text-left">Durum</th></tr></thead><tbody>${plan.rows.map((row,index) => `<tr class="border-b" data-sync-row="${index}"><td class="p-2">${escapeHtml(row.code)}</td><td class="p-2">${escapeHtml(row.name)}</td><td class="p-2 text-right">${escapeHtml(row.price)} ${escapeHtml(plan.currency)}</td><td class="p-2 text-right">${escapeHtml(row.api_price)}</td><td class="p-2" data-result>${row.remote_id ? 'Güncellenecek #' + escapeHtml(row.remote_id) : 'Kodla aranacak / oluşturulacak'}</td></tr>`).join('')}</tbody></table></div></div>`;
+    const start = win.body.querySelector('[data-start]'), stop = win.body.querySelector('[data-stop]');
+    start.disabled = plan.total === 0;
+    if (plan.skipped?.length) {
+      const skipped = document.createElement('details');
+      skipped.className = 'border-b p-3 text-sm';
+      skipped.innerHTML = `<summary>${plan.skipped.length} ürün atlandı</summary>${plan.skipped.map(row => `<p>#${escapeHtml(row.id)} ${escapeHtml(row.name)}: ${escapeHtml(row.reason)}</p>`).join('')}`;
+      start.parentElement.before(skipped);
+    }
+    const progress = win.body.querySelector('[data-progress]'), error = win.body.querySelector('[data-error]');
+    let running = false, stopped = false, index = 0;
+    stop.onclick = () => { stopped = true; stop.disabled = true; progress.textContent = 'Geçerli ürün tamamlanınca duracak…'; };
+    start.onclick = async () => {
+      if (running) return;
+      running = true; stopped = false; win.dirty = true; error.textContent = ''; start.disabled = true; stop.disabled = false;
+      try {
+        while (index < plan.total && !stopped && win.el.isConnected) {
+          const cell = win.body.querySelector(`[data-sync-row="${index}"] [data-result]`);
+          cell.textContent = 'Gönderiliyor…';
+          try {
+            const result = await parasutApi('sync', {plan_id:plan.plan_id, index});
+            cell.textContent = result.action === 'skipped' ? `Atlandı: ${result.reason}` : `${result.action === 'created' ? 'Oluşturuldu' : 'Güncellendi'} #${result.remote_id}`;
+          } catch (failure) { cell.textContent = 'Tamamlanamadı'; throw failure; }
+          index++; progress.textContent = `${index} / ${plan.total} tamamlandı`;
+        }
+      } catch (failure) { error.textContent = failure.message + ' İşlem durdu. Sorunu giderdikten sonra devam edebilirsiniz.'; }
+      finally {
+        running = false; win.dirty = false; stop.disabled = true;
+        start.textContent = index === plan.total ? 'Aktarım Tamamlandı' : 'Devam Et'; start.disabled = index === plan.total;
+        progress.textContent = `${index} / ${plan.total} tamamlandı`;
+      }
+    };
+  }
+
+  async function openParasutInvoices() {
+    const win = createWindow('parasut-invoices', 'Paraşüt — Faturaları Karşılaştır', 1180, 720);
+    if (!win) return;
+    win.body.innerHTML = `<div class="flex h-full flex-col"><div class="flex flex-wrap items-center gap-3 border-b p-3"><button class="toolbar-button" data-refresh>Faturaları Getir</button><label class="text-sm">Belge türü <select class="form-input" data-status><option value="">Tüm satış faturaları</option><option value="e_invoice_sent">Kesilmiş e-Fatura</option><option value="e_archive_sent">Kesilmiş e-Arşiv</option></select></label><label class="text-sm">Bu sayfada <select class="form-input" data-match><option value="">Tümü</option><option value="exists">Bizde var</option><option value="missing">Bizde yok</option><option value="review">Kontrol gerekli</option></select></label></div><p class="border-b p-3 text-xs text-slate-600">Bizde olmayan e-Faturaları seçerek içe aktarabilirsiniz. e-Arşiv salt okunurdur. Cari vergi no ile eşleştirilir; bulunamazsa yetkiniz varsa oluşturulur. Satırlar ve toplamlar doğrulanır.</p><div class="min-h-0 flex-1 overflow-auto" data-grid></div><div class="flex items-center gap-3 border-t p-3"><span data-summary class="text-sm" aria-live="polite"></span><button class="toolbar-button ml-auto" data-prev>←</button><button class="toolbar-button" data-next>→</button></div></div>`;
+    const selected = new Set();
+    const importButton = document.createElement('button');
+    importButton.className = 'toolbar-button';
+    importButton.textContent = 'Seçilen e-Faturaları İçe Aktar';
+    importButton.disabled = true;
+    if (permissions.has('table:faturabaslik')) win.body.querySelector('[data-refresh]').after(importButton);
+    const resultBox = document.createElement('div');
+    resultBox.className = 'border-b p-3 text-sm whitespace-pre-line';
+    resultBox.setAttribute('aria-live', 'polite');
+    win.body.querySelector('[data-grid]').before(resultBox);
+    let page = 1, pages = 1, rows = [], busy = false;
+    const eligible = row => permissions.has('table:faturabaslik') && row.importable && row.match.status === 'missing';
+    const controls = () => {
+      win.body.querySelectorAll('button,select,input').forEach(input => input.disabled = busy);
+      importButton.disabled = busy || selected.size === 0;
+      win.body.querySelector('[data-prev]').disabled = busy || page <= 1;
+      win.body.querySelector('[data-next]').disabled = busy || page >= pages;
+    };
+    const grid = win.body.querySelector('[data-grid]');
+    const render = () => {
+      const filter = win.body.querySelector('[data-match]').value;
+      const visible = rows.filter(row => !filter || row.match.status === filter);
+      grid.innerHTML = `<table class="w-full text-sm"><thead><tr class="bg-slate-200"><th class="p-2"><input type="checkbox" data-select-invoices aria-label="Bu sayfadaki uygun e-Faturaları seç"></th>${['Fatura No','Tarih','Müşteri','Tutar','Paraşüt durumu','Yerel durum','Yerel fatura'].map(label => `<th class="p-2 text-left">${label}</th>`).join('')}</tr></thead><tbody>${visible.map(row => `<tr class="border-b"><td class="p-2">${eligible(row) ? `<input type="checkbox" data-import-id="${escapeHtml(row.id)}" aria-label="${escapeHtml(row.number)} seç" ${selected.has(String(row.id)) ? 'checked' : ''}>` : ''}</td><td class="p-2">${escapeHtml(row.number || '—')}<div class="text-xs text-slate-500">#${escapeHtml(row.id)}</div></td><td class="p-2 whitespace-nowrap">${escapeHtml(row.date)}</td><td class="p-2">${escapeHtml(row.customer)}</td><td class="p-2 whitespace-nowrap">${escapeHtml(row.total)} ${escapeHtml(row.currency)}</td><td class="p-2">${escapeHtml(row.print_status || row.item_type)}</td><td class="p-2"><strong>${({exists:'Bizde var', missing:'Bizde yok', review:'Kontrol gerekli'})[row.match.status]}</strong><div class="text-xs text-slate-500">${escapeHtml(row.match.reason)}</div></td><td class="p-2">${row.match.local_ids.map(id => permissions.has('table:faturabaslik') ? `<button class="toolbar-button" data-local-invoice="${Number(id)}">#${Number(id)} Aç</button>` : `#${Number(id)}`).join(' ')}</td></tr>`).join('') || '<tr><td colspan="8" class="p-6 text-center">Bu sayfada eşleşen fatura yok.</td></tr>'}</tbody></table>`;
+      grid.querySelectorAll('[data-local-invoice]').forEach(button => button.onclick = () => openInvoice(Number(button.dataset.localInvoice)));
+      const eligibleRows = visible.filter(eligible);
+      const all = grid.querySelector('[data-select-invoices]');
+      all.checked = eligibleRows.length > 0 && eligibleRows.every(row => selected.has(String(row.id)));
+      all.onchange = () => { eligibleRows.forEach(row => all.checked ? selected.add(String(row.id)) : selected.delete(String(row.id))); render(); };
+      grid.querySelectorAll('[data-import-id]').forEach(input => input.onchange = () => {
+        input.checked ? selected.add(input.dataset.importId) : selected.delete(input.dataset.importId); render();
+      });
+      controls();
+      all.disabled = busy || !eligibleRows.length;
+
+    };
+    const load = async target => {
+      if (busy) return;
+      busy = true; selected.clear(); resultBox.textContent = '';
+      win.body.querySelectorAll('button,select').forEach(input => input.disabled = true);
+      grid.innerHTML = '<div class="p-6">Paraşüt faturaları yükleniyor…</div>';
+      try {
+        const data = await parasutApi('invoices', null, {page:target, print_status:win.body.querySelector('[data-status]').value});
+        page = data.page; pages = data.pages; rows = data.rows; render();
+        win.body.querySelector('[data-summary]').textContent = `Sayfa ${page} / ${pages} · Toplam ${data.total} fatura`;
+      } catch (error) { grid.innerHTML = `<p class="p-6 text-red-700" role="alert">${escapeHtml(error.message)}</p>`; }
+      finally {
+        busy = false; controls();
+      }
+    };
+    win.body.querySelector('[data-refresh]').onclick = () => load(page);
+    win.body.querySelector('[data-status]').onchange = () => load(1);
+    win.body.querySelector('[data-match]').onchange = () => { selected.clear(); render(); };
+    importButton.onclick = async () => {
+      if (busy || !selected.size) return;
+      const ids = [...selected];
+      busy = true; win.dirty = true; controls(); resultBox.textContent = '';
+      try {
+        for (const id of ids) {
+          const row = rows.find(item => String(item.id) === id);
+          try {
+            const result = await parasutApi('import_invoice', {id});
+            row.match = {status:'exists', reason:result.status === 'imported' ? 'İçe aktarıldı' : 'Zaten kayıtlı', local_ids:[result.local_id]};
+            row.importable = false; selected.delete(id);
+            resultBox.textContent += `${row.number}: ${row.match.reason} (#${result.local_id})${result.created_customer ? ' · Yeni cari oluşturuldu' : ''}${result.unlinked_products ? ` · ${result.unlinked_products} satır stok kartına bağlanamadı` : ''}\n`;
+          } catch (error) { resultBox.textContent += `${row.number || id}: ${error.message}\n`; }
+          render();
+        }
+      } finally { busy = false; win.dirty = false; render(); }
+    };
+    win.body.querySelector('[data-prev]').onclick = () => load(page - 1);
+    win.body.querySelector('[data-next]').onclick = () => load(page + 1);
+    await load(1);
+  }
+
+  async function openParasutExport(producerId = null, syncMode = false) {
+    const win = createWindow(syncMode ? 'parasut-products' : 'parasut-export', syncMode ? 'Paraşüt — Stok Kartlarını Eşitle' : 'Paraşüt’e Ürün Aktar', 680, 700);
+    if (!win) return;
+    try {
+      const response = await fetch(syncMode ? 'parasut_api.php?action=producers' : 'parasut_export.php');
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Üreticiler yüklenemedi.');
+      win.body.innerHTML = `<form class="flex h-full flex-col gap-3 p-4">
+        <p class="text-sm text-slate-600">Seçilen üreticilerin tüm ürünleri aktarılır; ürün listesindeki arama ve diğer filtreler uygulanmaz.</p>
+        <input class="form-input" data-producer-search aria-label="Üretici ara" placeholder="Üretici adı veya ID ara…">
+        <div class="flex gap-2"><button type="button" class="toolbar-button" data-select-all>Görünenleri seç</button><button type="button" class="toolbar-button" data-clear>Tümünü temizle</button><span class="ml-auto text-sm" data-count aria-live="polite"></span></div>
+        <fieldset class="min-h-0 flex-1 overflow-auto rounded border border-slate-300 bg-white p-2" aria-label="Aktarılacak üreticiler" data-producers></fieldset>
+        <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="exclude_zero">Fiyatı sıfır olan ürünleri hariç tut</label>
+        <div class="flex gap-3"><label class="flex-1 text-sm">KDV oranı (tüm ürünler)<select class="form-input" name="vat"><option value="0">%0</option><option value="1">%1</option><option value="10">%10</option><option value="20">%20</option></select></label><label class="flex-1 text-sm">Birim (tüm ürünler)<input class="form-input" name="unit" value="Adet" required maxlength="100"></label></div>
+        <p class="text-xs text-slate-500">Satış fiyatı: eder · ${syncMode ? 'Kod ve barkod: barkod1 (boşsa ISBN); boş veya tekrarlanan kodlar atlanır.' : 'Kod: ürün ID · Barkod: barkod1 (boşsa ISBN).'} KDV oranı ve birim tüm ürünlere uygulanır. KDV dahil: E · Alış fiyatı: 0. Döviz uygulama ayarından alınır. Stok alanları boş bırakılır.</p>
+        <div class="text-sm text-red-700" data-error role="alert"></div>
+        <div class="flex justify-end gap-2"><button type="button" class="toolbar-button" data-cancel>Vazgeç</button><button type="submit" class="toolbar-button">${syncMode ? 'Aktarımı Önizle' : '⇩ Paraşüt Excel İndir'}</button></div>
+      </form>`;
+      const form = win.body.querySelector('form');
+      const list = form.querySelector('[data-producers]');
+      list.innerHTML = data.producers.length ? data.producers.map(producer => {
+        const name = producer.name || (Number(producer.ID) === 0 ? 'Üretici bağlantısı yok' : 'Üretici bulunamadı');
+        return `<label class="flex items-center gap-2 p-2 text-sm" data-producer-row><input type="checkbox" name="producer" value="${escapeHtml(producer.ID)}" ${producerId !== null && Number(producer.ID) === Number(producerId) ? 'checked' : ''}><span>#${escapeHtml(producer.ID)} — ${escapeHtml(name)} (${escapeHtml(producer.product_count)} ürün)</span></label>`;
+      }).join('') : '<p class="p-3 text-sm">Aktarılabilecek ürün bulunamadı.</p>';
+      const button = form.querySelector('[type="submit"]');
+      let downloading = false;
+      const update = () => {
+        const count = list.querySelectorAll('input:checked').length;
+        form.querySelector('[data-count]').textContent = `${count} üretici seçili`;
+        button.disabled = downloading || count === 0;
+      };
+      list.onchange = update;
+      form.querySelector('[data-producer-search]').oninput = event => {
+        const query = event.target.value.toLocaleLowerCase('tr-TR');
+        list.querySelectorAll('[data-producer-row]').forEach(row => { row.hidden = !row.textContent.toLocaleLowerCase('tr-TR').includes(query); row.style.display = row.hidden ? 'none' : ''; });
+      };
+      form.querySelector('[data-select-all]').onclick = () => { list.querySelectorAll('[data-producer-row]').forEach(row => { if (!row.hidden) row.querySelector('input').checked = true; }); update(); };
+      form.querySelector('[data-clear]').onclick = () => { list.querySelectorAll('input').forEach(input => { input.checked = false; }); update(); };
+      form.querySelector('[data-cancel]').onclick = () => closeWindow(win);
+      form.onsubmit = async event => {
+        event.preventDefault();
+        if (downloading) return;
+        downloading = true; update();
+        const errorBox = form.querySelector('[data-error]'); errorBox.textContent = '';
+        button.textContent = 'Hazırlanıyor…';
+        try {
+          const payload = {producer_ids: [...list.querySelectorAll('input:checked')].map(input => input.value), exclude_zero: form.elements.exclude_zero.checked, vat: Number(form.elements.vat.value), unit: form.elements.unit.value.trim()};
+          if (syncMode) {
+            const plan = await parasutApi('preview', payload);
+            openParasutSyncPreview(plan);
+            return;
+          }
+          const response = await fetch('parasut_export.php', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: JSON.stringify(payload)});
+          if (!response.ok) { const error = await response.json(); throw new Error(error.error || 'Dışa aktarım başarısız.'); }
+          const url = URL.createObjectURL(await response.blob());
+          const link = document.createElement('a'); link.href = url; link.download = 'parasut_hizmet_ve_urunler.xlsx';
+          document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+          toast('Paraşüt Excel dosyası indirildi.');
+        } catch (error) { errorBox.textContent = error.message; }
+        finally { downloading = false; button.textContent = syncMode ? 'Aktarımı Önizle' : '⇩ Paraşüt Excel İndir'; update(); }
+      };
+      update();
+    } catch (error) { win.body.innerHTML = `<div class="p-4 text-red-700" role="alert">${escapeHtml(error.message)}</div>`; }
+  }
+
   async function openTable(table, label, filter = null, relationshipContext = null, restoredState = null, periodFilter = null) {
     periodFilter = periodFilter || restoredState?.periodFilter || null;
     const filterKey = filter ? `:${filter.column}:${filter.value}` : '';
@@ -1818,6 +2057,15 @@
   }
 
   document.querySelectorAll('[data-open-users]').forEach(button => button.onclick = openUsers);
+  document.querySelectorAll('[data-open-parasut]').forEach(button => button.onclick = () => {
+    ({settings:openParasutSettings, products:() => openParasutExport(null, true), export:() => openParasutExport(), invoices:openParasutInvoices})[button.dataset.openParasut]?.();
+  });
+  const parasutNotice = document.getElementById('parasut-notice');
+  if (parasutNotice) {
+    const notice = JSON.parse(parasutNotice.textContent);
+    toast(notice.message, notice.error ? 'error' : 'success');
+    if (permissions.has('parasut:settings')) openParasutSettings();
+  }
 
   document.querySelectorAll('[data-open-table]').forEach(button => button.onclick = () => openTable(button.dataset.openTable, button.dataset.label));
   document.querySelectorAll('[data-open-settings]').forEach(button => button.onclick = event => { event.stopPropagation(); if (button.dataset.openSettings === 'currency') openCurrencySettings(); document.querySelectorAll('.menu-panel').forEach(panel => panel.classList.remove('!visible','!opacity-100')); });

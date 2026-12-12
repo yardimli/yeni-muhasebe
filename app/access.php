@@ -22,6 +22,12 @@ function menu_catalog(): array
         $menus[$config['group']]['table:' . $table] = $item($config['label'], 'data-open-table', $table);
     }
     $menus['Tanımlar']['settings:currency'] = $item('Para Birimi', 'data-open-settings', 'currency');
+    $menus['Paraşüt'] = [
+        'parasut:settings' => $item('Bağlantı / API Ayarları', 'data-open-parasut', 'settings') + ['admin'=>true],
+        'parasut:products' => $item('Stok Kartlarını Aktar / Eşitle', 'data-open-parasut', 'products'),
+        'parasut:export' => $item('Ürünleri Excel’e Aktar', 'data-open-parasut', 'export'),
+        'parasut:invoices' => $item('Faturaları Getir / Karşılaştır', 'data-open-parasut', 'invoices'),
+    ];
     foreach (require APP_ROOT . '/app/business_reports.php' as $group => $reports) {
         foreach ($reports as $id => $label) $menus['Raporlar']['report:' . $id] = $item($label, 'data-open-business-report', $id) + ['subgroup' => $group];
     }
