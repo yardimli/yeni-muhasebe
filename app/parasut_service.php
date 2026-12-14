@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/parasut_pricing.php';
 
 // All integration state lives outside the public root. A single lock serializes
 // token refreshes and product writes across users/processes.
@@ -164,7 +165,8 @@ function parasut_request(array &$state, string $method, string $path, array $que
     $http ??= 'parasut_http';
     if (empty($state['tokens']['refresh_token'])) throw new InvalidArgumentException('Önce Paraşüt hesabınızı bağlayın.');
     if (($state['tokens']['expires_at'] ?? 0) <= time() + 30) parasut_token_exchange($state, ['grant_type'=>'refresh_token', 'refresh_token'=>$state['tokens']['refresh_token']], $http);
-    if (!preg_match('~^/(?:me|[0-9]+/(?:products|sales_invoices)(?:/[0-9]+)?)$~D', $path)) throw new InvalidArgumentException('Geçersiz Paraşüt API yolu.');
+    $documentRead = $method === 'GET' && preg_match('~^/[0-9]+/(?:e_archives|e_invoices)/[0-9]+$~D', $path);
+    if (!$documentRead && !preg_match('~^/(?:me|[0-9]+/(?:products|sales_invoices)(?:/[0-9]+)?)$~D', $path)) throw new InvalidArgumentException('Geçersiz Paraşüt API yolu.');
     $url = 'https://api.parasut.com/v4' . $path . ($query ? '?' . http_build_query($query, '', '&', PHP_QUERY_RFC3986) : '');
     // Pace calls globally, including separate browser requests. Do not automatically
     // replay writes after timeouts: a successful create may have lost its response.
@@ -179,14 +181,6 @@ function parasut_company(array $state): string
     $id = $state['config']['company_id'] ?? '';
     if (!preg_match('/^[1-9][0-9]{0,19}$/D', $id)) throw new InvalidArgumentException('Paraşüt ayarlarında Firma ID seçin.');
     return $id;
-}
-
-function parasut_sync_options(array $input): array
-{
-    $vat = $input['vat'] ?? 0; $unit = $input['unit'] ?? 'Adet';
-    if (!is_int($vat) || !in_array($vat, [0, 1, 10, 20], true)) throw new InvalidArgumentException('Geçersiz KDV oranı.');
-    if (!is_string($unit) || trim($unit) === '' || mb_strlen($unit) > 100 || preg_match('/[\x00-\x1F]/', $unit)) throw new InvalidArgumentException('Geçerli bir birim girin.');
-    return ['vat'=>$vat, 'unit'=>trim($unit)];
 }
 
 function parasut_product_payload(array $product, array $options, string $currency): array
@@ -204,7 +198,7 @@ function parasut_product_payload(array $product, array $options, string $currenc
         'vat_rate'=>$options['vat'], 'unit'=>$options['unit'],
         // Local eder is VAT-inclusive (same convention as the Excel E column).
         // The API product list_price is the tax-exclusive base price.
-        'list_price'=>round((float)$price / (1 + $options['vat'] / 100), 6),
+        'list_price'=>parasut_sale_price((float)$price, $options['discount'], $options['vat']),
         'currency'=>$currency, 'buying_price'=>0, 'buying_currency'=>$currency,
     ]]];
 }
@@ -247,21 +241,31 @@ function parasut_sync_product(array &$state, array $product, array $options, str
     $payload = parasut_product_payload($product, $options, $currency);
     $code = $payload['data']['attributes']['code'];
     $remote = null;
-    {
+    $mapped = $state['products'][$company][$localId]['id'] ?? null;
+    $searchCodes = [$code];
+    // The Excel template uses the local ID as code. Verify its barcode before updating it.
+    if ($mapped === null && $localId !== $code && ($state['excel_added'][$company][$localId] ?? null) === $code) {
+        $searchCodes[] = $localId;
+    }
+    foreach ($searchCodes as $searchCode) {
         $matches = []; $page = 1;
         do {
-            $result = $request($state, 'GET', "/$company/products", ['filter'=>['code'=>$code], 'page'=>['number'=>$page, 'size'=>25]]);
+            $result = $request($state, 'GET', "/$company/products", ['filter'=>['code'=>$searchCode], 'page'=>['number'=>$page, 'size'=>25]]);
             foreach ($result['data'] ?? [] as $item) {
-                if (parasut_normalize_code((string)($item['attributes']['code'] ?? '')) === $code) $matches[(string)$item['id']] = $item;
+                if (parasut_normalize_code((string)($item['attributes']['code'] ?? '')) === $searchCode) $matches[(string)$item['id']] = $item;
             }
             $pages = max(1, (int)($result['meta']['total_pages'] ?? 1));
             if ($pages > 20) throw new RuntimeException('Ürün kodu araması çok fazla sonuç verdi; Paraşüt kodlarını kontrol edin.');
         } while (++$page <= $pages);
         if (count($matches) > 1) return ['local_id'=>$localId, 'action'=>'skipped', 'reason'=>'Paraşüt’te tekrarlanan barkod/ISBN: ' . $code];
-        $remote = $matches ? (string)array_key_first($matches) : null;
+        if (!$matches) continue;
+        if ($searchCode !== $code && parasut_normalize_code((string)(reset($matches)['attributes']['barcode'] ?? '')) !== $code) {
+            return ['local_id'=>$localId, 'action'=>'skipped', 'reason'=>'Excel ürün kodu eşleşti ancak barkod farklı veya eksik.'];
+        }
+        $remote = (string)array_key_first($matches);
+        break;
     }
     // Migrate previously linked database-ID codes without creating another remote card.
-    $mapped = $state['products'][$company][$localId]['id'] ?? null;
     if ($remote === null && $mapped !== null) {
         if (!preg_match('/^[0-9]+$/D', (string)$mapped)) throw new RuntimeException('Geçersiz ürün eşleştirmesi.');
         $existing = $request($state, 'GET', "/$company/products/$mapped");
@@ -302,14 +306,19 @@ function parasut_invoice_list(array &$state, PDO $pdo, int $page, string $printS
 {
     $request ??= 'parasut_request';
     $company = parasut_company($state);
-    $query = ['page'=>['number'=>max(1, $page), 'size'=>25], 'sort'=>'-issue_date', 'include'=>'contact,active_e_document', 'filter'=>['item_type'=>'invoice,refund,export']];
+    $query = ['page'=>['number'=>max(1, $page), 'size'=>25], 'sort'=>'-issue_date', 'include'=>'contact,active_e_document,tags', 'filter'=>['item_type'=>'invoice,refund,export']];
     if ($printStatus !== '') {
         if (!in_array($printStatus, ['e_invoice_sent', 'e_archive_sent'], true)) throw new InvalidArgumentException('Geçersiz fatura filtresi.');
         $query['filter']['print_status'] = $printStatus;
     }
     $result = $request($state, 'GET', "/$company/sales_invoices", $query);
     $contacts = [];
-    foreach ($result['included'] ?? [] as $included) if ($included['type'] === 'contacts') $contacts[(string)$included['id']] = $included['attributes']['name'] ?? '';
+    $scenarios = [];
+    $tagNames = parasut_tag_names($result);
+    foreach ($result['included'] ?? [] as $included) {
+        if ($included['type'] === 'contacts') $contacts[(string)$included['id']] = $included['attributes']['name'] ?? '';
+        if ($included['type'] === 'e_invoices') $scenarios[$included['id']] = $included['attributes']['scenario'] ?? '';
+    }
     $rows = [];
     $find = $pdo->prepare("SELECT ID, faturaNo, FaturaTuru, FaturaTarih, Toplam, AliciVergiNo FROM faturabaslik
         WHERE UPPER(REPLACE(TRIM(faturaNo), ' ', '')) = ? AND FaturaTuru IN (1, 2)");
@@ -318,17 +327,71 @@ function parasut_invoice_list(array &$state, PDO $pdo, int $page, string $printS
         $number = preg_replace('/\s+/u', '', mb_strtoupper(trim((string)($a['invoice_no'] ?? ''))));
         $find->execute([$number]);
         $match = parasut_invoice_match($invoice, $find->fetchAll(PDO::FETCH_ASSOC), $currency);
+        $doc = $invoice['relationships']['active_e_document']['data'] ?? [];
         $rows[] = ['id'=>$invoice['id'], 'number'=>$a['invoice_no'] ?? '', 'date'=>$a['issue_date'] ?? '',
+            'document_type'=>$doc['type'] ?? '', 'scenario'=>$scenarios[$doc['id'] ?? ''] ?? '',
             'customer'=>$contacts[(string)($invoice['relationships']['contact']['data']['id'] ?? '')] ?? '',
             'total'=>$a['net_total'] ?? 0, 'currency'=>$a['currency'] ?? '', 'item_type'=>$a['item_type'] ?? '',
             'print_status'=>$a['print_status'] ?? '', 'match'=>$match,
-            'importable'=>$match['status'] === 'missing' && parasut_is_einvoice($invoice)];
+            'tags'=>parasut_invoice_tags($invoice, $tagNames),
+            'importable'=>$match['status'] === 'missing' && parasut_importable_type($invoice)];
     }
     return ['rows'=>$rows, 'page'=>$page, 'pages'=>max(1, (int)($result['meta']['total_pages'] ?? 1)), 'total'=>(int)($result['meta']['total_count'] ?? count($rows))];
 }
 
-function parasut_is_einvoice(array $invoice): bool
+function parasut_invoice_document(array &$state, string $id, ?callable $request = null): array
 {
-    return ($invoice['relationships']['active_e_document']['data']['type'] ?? '') === 'e_invoices'
+    if (!preg_match('/^[0-9]+$/D', $id)) throw new InvalidArgumentException('Geçersiz fatura ID.');
+    $request ??= 'parasut_request';
+    $company = parasut_company($state);
+    $document = $request($state, 'GET', "/$company/sales_invoices/$id", ['include'=>'contact,details,details.product,active_e_document,tags']);
+    if ((string)($document['data']['id'] ?? '') !== $id) throw new RuntimeException('Beklenmeyen fatura yanıtı.');
+    return $document;
+}
+
+function parasut_invoice_view(array $document): array
+{
+    $invoice = $document['data'];
+    $relations = $invoice['relationships'] ?? [];
+    $items = [];
+    foreach ($document['included'] ?? [] as $item) $items[$item['type']][$item['id']] = $item;
+    $contact = $items['contacts'][$relations['contact']['data']['id'] ?? '']['attributes'] ?? [];
+    $lines = [];
+    if (!is_array($relations['details']['data'] ?? null)) throw new RuntimeException('Paraşüt fatura satırlarını döndürmedi.');
+    foreach ($relations['details']['data'] as $ref) {
+        $detail = $items['sales_invoice_details'][$ref['id']] ?? null;
+        if (!$detail) throw new RuntimeException('Fatura satırlarının tamamı alınamadı.');
+        $product = $items['products'][$detail['relationships']['product']['data']['id'] ?? '']['attributes'] ?? [];
+        $lines[] = array_intersect_key($detail['attributes'], array_flip(['description','quantity','unit_price','discount_type','discount_value','vat_rate','net_total','vat_withholding_rate','excise_duty_value','communications_tax_rate']))
+            + ['product'=>array_intersect_key($product, array_flip(['name','code','barcode','unit']))];
+    }
+    return ['header'=>array_intersect_key($invoice['attributes'], array_flip(['invoice_no','issue_date','due_date','description','currency','item_type','payment_status','billing_address','district','city','tax_number','tax_office','gross_total','total_discount','before_taxes_total','total_vat','total_excise_duty','total_communications_tax','total_vat_withholding','withholding','net_total','remaining'])),
+        'tags'=>parasut_invoice_tags($invoice, parasut_tag_names($document)),
+        'document_type'=>$relations['active_e_document']['data']['type'] ?? '',
+        'scenario'=>$items['e_invoices'][$relations['active_e_document']['data']['id'] ?? '']['attributes']['scenario'] ?? '',
+        'customer'=>array_intersect_key($contact, array_flip(['name','tax_number','tax_office','address','city','district','email'])), 'lines'=>$lines];
+}
+
+function parasut_tag_names(array $document): array
+{
+    $names = [];
+    foreach ($document['included'] ?? [] as $item) {
+        if ($item['type'] === 'tags') $names[$item['id']] = $item['attributes']['name'] ?? '';
+    }
+    return $names;
+}
+
+function parasut_invoice_tags(array $invoice, array $names): array
+{
+    $tags = [];
+    foreach ($invoice['relationships']['tags']['data'] ?? [] as $ref) {
+        $tags[] = ['id'=>(string)$ref['id'], 'name'=>trim($names[$ref['id']] ?? '')];
+    }
+    return $tags;
+}
+
+function parasut_importable_type(array $invoice): bool
+{
+    return in_array($invoice['relationships']['active_e_document']['data']['type'] ?? '', ['e_invoices','e_archives'], true)
         && in_array($invoice['attributes']['item_type'] ?? '', ['invoice', 'refund', 'export'], true);
 }

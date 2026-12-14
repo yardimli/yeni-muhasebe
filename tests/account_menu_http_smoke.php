@@ -18,6 +18,7 @@ function request(string $path, ?array $form = null): array {
     return [(int)$match[1], (string)$body];
 }
 function check_http(bool $ok, string $message): void { if (!$ok) throw new RuntimeException($message); }
+check_http(request('backup.php')[0] === 401, 'Anonymous backup allowed.');
 check_http(request('users_api.php')[0] === 401, 'Anonymous user management was allowed.');
 check_http(request('email_export.php?source=cari')[0] === 401, 'Anonymous export was allowed.');
 [$status, $html] = request('index.php');
@@ -34,6 +35,9 @@ check_http(preg_match('~<script src="assets/app\.js\?v=[^"]+" defer></script>~',
 check_http(str_contains($html, '</html>'), 'Desktop rendering stopped early.');
 check_http(preg_match('~<nav[^>]*>\s*<div[^>]*>\s*<button[^>]*>WebCin</button>~', $html) === 1, 'WebCin was not the first menu.');
 foreach (['data-open-users', 'data-window-command="close-all"', 'email_export.php?source=cari', 'email_export.php?source=webcup'] as $text) check_http(str_contains($html, $text), 'Required menu missing.');
+check_http(preg_match('~data-open-table="faturabaslik".*?data-open-new-invoice.*?data-open-parasut="invoices"~s', $html) === 1, 'New invoice shortcut missing or misplaced.');
+check_http(str_contains($html, 'data-open-backup') && str_contains($html, '>Admin</button>'), 'Admin backup menu missing.');
+check_http(request('backup.php')[0] === 405 && request('backup.php', [])[0] === 419, 'Backup method or CSRF check failed.');
 [$status, $body] = request('users_api.php');
 $data = json_decode($body, true, 512, JSON_THROW_ON_ERROR);
 check_http($status === 200 && isset($data['users'], $data['menus']), 'User catalog failed.');

@@ -27,9 +27,11 @@
     return `${integerFormatter.format(Math.round(number))} ${currency || 'TL'}`;
   };
 
+  const ledgerNumber = new Intl.NumberFormat('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+  const ledgerMoney = (value, currency) => `${ledgerNumber.format(Number(value))} ${currency || 'TL'}`;
   const moneyColumnSet = data => new Set(data.money_columns || []);
   const displayedCellValue = (data, column, value) => moneyColumnSet(data).has(column)
-    ? formatMoney(value, data.currency)
+    ? (data.money_columns.includes('Bakiye') ? ledgerMoney : formatMoney)(value, data.currency)
     : String(value ?? '');
 
   function windowGeometry(win) {
@@ -373,7 +375,8 @@
     }
     const filterQuery = s.filter ? `&filter_column=${encodeURIComponent(s.filter.column)}&filter_value=${encodeURIComponent(s.filter.value)}` : '';
     const periodQuery = s.periodFilter ? `&period_start=${encodeURIComponent(s.periodFilter.start)}&period_end=${encodeURIComponent(s.periodFilter.end)}` : '';
-    return `?action=list&table=${encodeURIComponent(s.table)}&page=${page}&per_page=${perPage}&q=${encodeURIComponent(s.q)}&sort=${encodeURIComponent(s.sort)}&dir=${s.dir}${filterQuery}${periodQuery}`;
+    const balanceQuery = s.table === 'adresdefteri' && s.balance ? `&balance=${encodeURIComponent(s.balance)}` : '';
+    return `?action=list&table=${encodeURIComponent(s.table)}&page=${page}&per_page=${perPage}&q=${encodeURIComponent(s.q)}&sort=${encodeURIComponent(s.sort)}&dir=${s.dir}${filterQuery}${periodQuery}${balanceQuery}`;
   }
 
   async function fetchAllWindowRows(win) {
@@ -534,7 +537,7 @@
   function openParasutSyncPreview(plan) {
     const win = createWindow(`parasut-sync:${plan.plan_id}`, 'Paraşüt — Aktarım Önizlemesi', 1000, 700);
     if (!win) return;
-    win.body.innerHTML = `<div class="flex h-full flex-col"><div class="space-y-2 border-b p-3 text-sm"><p><strong>${plan.total} ürün</strong> Paraşüt’e gönderilecek. Eşleşen stok kodları güncellenir; bulunmayanlar oluşturulur. Kod olarak barkod/ISBN kullanılır. Boş veya katalogda tekrarlanan barkod/ISBN aktarılmaz.</p><p>KDV dahil yerel satış fiyatı, seçilen KDV ile KDV hariç API fiyatına çevrilir. Alış fiyatı 0; stok miktarları gönderilmez.</p><div class="flex gap-2"><button class="toolbar-button" data-start>Aktarımı Başlat</button><button class="toolbar-button" data-stop disabled>Duraklat</button><span class="ml-auto" data-progress aria-live="polite">Hazır</span></div><p class="text-red-700" data-error role="alert"></p></div><div class="min-h-0 flex-1 overflow-auto"><table class="w-full text-sm"><thead><tr class="bg-slate-200"><th class="p-2 text-left">Kod</th><th class="p-2 text-left">Ürün</th><th class="p-2 text-right">KDV dahil fiyat</th><th class="p-2 text-right">API fiyatı</th><th class="p-2 text-left">Durum</th></tr></thead><tbody>${plan.rows.map((row,index) => `<tr class="border-b" data-sync-row="${index}"><td class="p-2">${escapeHtml(row.code)}</td><td class="p-2">${escapeHtml(row.name)}</td><td class="p-2 text-right">${escapeHtml(row.price)} ${escapeHtml(plan.currency)}</td><td class="p-2 text-right">${escapeHtml(row.api_price)}</td><td class="p-2" data-result>${row.remote_id ? 'Güncellenecek #' + escapeHtml(row.remote_id) : 'Kodla aranacak / oluşturulacak'}</td></tr>`).join('')}</tbody></table></div></div>`;
+    win.body.innerHTML = `<div class="flex h-full flex-col"><div class="space-y-2 overflow-auto border-b p-3 text-sm"><p><strong>${plan.total} ürün</strong> · ${plan.full ? 'Tam aktarım' : 'Yeni ürünler'} · ${plan.already} ürün daha önce aktarıldı. Eşleşen stok kodları güncellenir; bulunmayanlar oluşturulur. Kod olarak barkod/ISBN kullanılır. Boş veya katalogda tekrarlanan barkod/ISBN aktarılmaz.</p><p>Yerel fiyata %${plan.discount} indirim uygulanır. KDV hariç fiyat en yakın tam sayıya yuvarlanır. Alış fiyatı 0; stok miktarları gönderilmez.</p><div class="flex gap-2"><button class="toolbar-button" data-start>Aktarımı Başlat</button><button class="toolbar-button" data-stop disabled>Duraklat</button><span class="ml-auto" data-progress aria-live="polite">Hazır</span></div><p class="text-red-700" data-error role="alert"></p></div><div class="min-h-0 flex-1 overflow-auto"><table class="w-full text-sm"><thead><tr class="bg-slate-200"><th class="p-2 text-left">Kod</th><th class="p-2 text-left">Ürün</th><th class="p-2 text-right">KDV dahil fiyat</th><th class="p-2 text-right">Gönderilecek fiyat (KDV hariç)</th><th class="p-2 text-left">Durum</th></tr></thead><tbody>${plan.rows.map((row,index) => `<tr class="border-b" data-sync-row="${index}"><td class="p-2">${escapeHtml(row.code)}</td><td class="p-2">${escapeHtml(row.name)}</td><td class="p-2 text-right">${escapeHtml(row.price)} ${escapeHtml(plan.currency)}</td><td class="p-2 text-right">${Number(row.api_price).toLocaleString('tr-TR', {minimumFractionDigits:2})}</td><td class="p-2" data-result>${row.remote_id ? 'Güncellenecek #' + escapeHtml(row.remote_id) : 'Kodla aranacak / oluşturulacak'}</td></tr>`).join('')}</tbody></table></div></div>`;
     const start = win.body.querySelector('[data-start]'), stop = win.body.querySelector('[data-stop]');
     start.disabled = plan.total === 0;
     if (plan.skipped?.length) {
@@ -544,7 +547,16 @@
       start.parentElement.before(skipped);
     }
     const progress = win.body.querySelector('[data-progress]'), error = win.body.querySelector('[data-error]');
-    let running = false, stopped = false, index = 0;
+    const resultText = result => result.action === 'skipped' ? `Atlandı: ${result.reason}` : `${result.action === 'created' ? 'Oluşturuldu' : 'Güncellendi'} #${result.remote_id}`;
+    let running = false, stopped = false, index = plan.results.length;
+    const cells = win.body.querySelectorAll('[data-result]');
+    plan.results.forEach((result, i) => cells[i].textContent = resultText(result));
+    if (index) {
+      start.disabled = index === plan.total;
+      start.textContent = start.disabled ? 'Aktarım Tamamlandı' : 'Devam Et';
+      progress.textContent = `${index} / ${plan.total} tamamlandı`;
+      cells[index]?.scrollIntoView({block:'nearest'});
+    }
     stop.onclick = () => { stopped = true; stop.disabled = true; progress.textContent = 'Geçerli ürün tamamlanınca duracak…'; };
     start.onclick = async () => {
       if (running) return;
@@ -555,7 +567,7 @@
           cell.textContent = 'Gönderiliyor…';
           try {
             const result = await parasutApi('sync', {plan_id:plan.plan_id, index});
-            cell.textContent = result.action === 'skipped' ? `Atlandı: ${result.reason}` : `${result.action === 'created' ? 'Oluşturuldu' : 'Güncellendi'} #${result.remote_id}`;
+            cell.textContent = resultText(result);
           } catch (failure) { cell.textContent = 'Tamamlanamadı'; throw failure; }
           index++; progress.textContent = `${index} / ${plan.total} tamamlandı`;
         }
@@ -568,22 +580,121 @@
     };
   }
 
+  function parasutDocumentLabel({document_type, scenario, print_status, item_type}) {
+    if (document_type === 'e_archives' || print_status === 'e_archive_sent') return 'e-Arşiv Fatura';
+    if (document_type === 'e_invoices' || print_status === 'e_invoice_sent') {
+      if (scenario === 'commercial') return 'Ticari e-Fatura';
+      if (scenario === 'basic') return 'Temel e-Fatura';
+      return 'e-Fatura';
+    }
+    return print_status || item_type || 'Satış faturası';
+  }
+
+  async function openParasutInvoiceDetail(id) {
+    const win = createWindow('parasut-invoice:' + id, 'Paraşüt — Fatura Detayı #' + id, 1060, 720);
+    if (!win) return;
+    win.body.innerHTML = '<div class="p-6">Fatura yükleniyor…</div>';
+    try {
+      const {header:h, customer:c, lines, document_type, scenario, tags} = await parasutApi('invoice_detail', null, {id});
+      const show = value => escapeHtml(String(value ?? '') || '—');
+      const number = (value, decimals = 2) => value == null || value === '' || !Number.isFinite(Number(value))
+        ? '—' : Number(value).toLocaleString('tr-TR', {minimumFractionDigits:decimals, maximumFractionDigits:Math.max(6, decimals)});
+      const currency = show(h.currency === 'TRL' ? 'TL' : h.currency);
+      const type = parasutDocumentLabel({document_type, scenario});
+      const address = [h.billing_address || c.address, h.district || c.district, h.city || c.city].filter(Boolean).join(', ');
+      const totals = [['Ara toplam',h.gross_total], ['İndirim',h.total_discount], ['Vergiler hariç',h.before_taxes_total],
+        ['ÖTV',h.total_excise_duty], ['ÖİV',h.total_communications_tax], ['KDV',h.total_vat],
+        ['KDV tevkifatı',h.total_vat_withholding], ['Stopaj',h.withholding], ['Genel toplam',h.net_total], ['Kalan',h.remaining]];
+      win.body.innerHTML = `<div class="h-full overflow-auto bg-white p-5 text-sm">
+        <div class="flex flex-wrap justify-between gap-3 border-b pb-3">
+          <div><h2 class="text-lg font-semibold">${show(c.name)}</h2>
+            <p class="whitespace-pre-line">${show(address)}</p>
+            <p>Vergi dairesi: ${show(h.tax_office || c.tax_office)} · VKN/TCKN: ${show(h.tax_number || c.tax_number)}</p>
+            <p>${show(c.email)}</p>
+            ${tags.length ? `<p>Etiketler: ${show(tags.map(tag => tag.name).join(', '))}</p>` : ''}</div>
+          <div class="text-right"><h2 class="text-lg font-semibold">${show(type)} ${show(h.invoice_no)}</h2>
+            <p>${h.item_type === 'refund' ? 'İade · ' : ''}Tarih: ${show(h.issue_date)} · Vade: ${show(h.due_date)}</p>
+            <p>${show(({paid:'Ödendi',unpaid:'Ödenmedi',partially_paid:'Kısmen ödendi'})[h.payment_status] || h.payment_status)} · ${currency}</p></div>
+        </div>
+        ${h.description ? `<p class="whitespace-pre-line py-3">${show(h.description)}</p>` : ''}
+        <table class="mt-3 w-full"><thead class="bg-slate-200"><tr><th class="p-2 text-left">Ürün / Hizmet</th>
+          ${['Miktar','Birim fiyat','İndirim','KDV','Toplam'].map(label => `<th class="p-2 text-right">${label}</th>`).join('')}</tr></thead>
+          <tbody>${lines.map(line => {
+            const p = line.product;
+            const extras = [['Tevkifat',line.vat_withholding_rate],['ÖTV',line.excise_duty_value],['ÖİV',line.communications_tax_rate]]
+              .filter(([,v]) => Number(v)).map(([k,v]) => k + ': ' + number(v,0)).join(' · ');
+            return `<tr class="border-b"><td class="p-2"><strong>${show(p.name || line.description)}</strong>
+              <div class="text-xs text-slate-500">${show([...new Set([p.code,p.barcode].filter(Boolean))].join(' · '))}</div>
+              ${p.name && line.description ? show(line.description) : ''}<div>${extras}</div></td>
+              <td class="p-2 text-right">${number(line.quantity,0)} ${escapeHtml(p.unit || '')}</td>
+              <td class="p-2 text-right">${number(line.unit_price)}</td>
+              <td class="p-2 text-right">${line.discount_type === 'amount' ? number(line.discount_value) + ' ' + currency : '%' + number(line.discount_value ?? 0,0)}</td>
+              <td class="p-2 text-right">${line.vat_rate == null ? '—' : '%' + number(line.vat_rate,0)}</td>
+              <td class="p-2 text-right">${number(line.net_total)}</td></tr>`;
+          }).join('') || '<tr><td class="p-3" colspan="6">Fatura satırı yok.</td></tr>'}</tbody>
+        </table>
+        <table class="ml-auto mt-3">${totals.filter(([,v]) => v != null).map(([label,v]) =>
+          `<tr class="${label === 'Genel toplam' ? 'bg-slate-200 font-semibold' : ''}"><td class="p-2">${label}</td><td class="p-2 text-right">${number(v)} ${currency}</td></tr>`).join('')}</table>
+      </div>`;
+    } catch (error) { win.body.innerHTML = `<p class="p-5 text-red-700" role="alert">${escapeHtml(error.message)}</p>`; }
+  }
+
   async function openParasutInvoices() {
     const win = createWindow('parasut-invoices', 'Paraşüt — Faturaları Karşılaştır', 1180, 720);
     if (!win) return;
-    win.body.innerHTML = `<div class="flex h-full flex-col"><div class="flex flex-wrap items-center gap-3 border-b p-3"><button class="toolbar-button" data-refresh>Faturaları Getir</button><label class="text-sm">Belge türü <select class="form-input" data-status><option value="">Tüm satış faturaları</option><option value="e_invoice_sent">Kesilmiş e-Fatura</option><option value="e_archive_sent">Kesilmiş e-Arşiv</option></select></label><label class="text-sm">Bu sayfada <select class="form-input" data-match><option value="">Tümü</option><option value="exists">Bizde var</option><option value="missing">Bizde yok</option><option value="review">Kontrol gerekli</option></select></label></div><p class="border-b p-3 text-xs text-slate-600">Bizde olmayan e-Faturaları seçerek içe aktarabilirsiniz. e-Arşiv salt okunurdur. Cari vergi no ile eşleştirilir; bulunamazsa yetkiniz varsa oluşturulur. Satırlar ve toplamlar doğrulanır.</p><div class="min-h-0 flex-1 overflow-auto" data-grid></div><div class="flex items-center gap-3 border-t p-3"><span data-summary class="text-sm" aria-live="polite"></span><button class="toolbar-button ml-auto" data-prev>←</button><button class="toolbar-button" data-next>→</button></div></div>`;
+    const titlebar = win.el.querySelector('.window-titlebar');
+    if (!titlebar.querySelector('[data-invoice-help]')) {
+      titlebar.querySelector('[data-action="min"]').insertAdjacentHTML('beforebegin', `
+        <button type="button" class="window-button font-bold" data-invoice-help aria-label="Fatura aktarımı hakkında yardım" aria-describedby="invoice-import-help">?</button>
+        <div role="tooltip" id="invoice-import-help" class="pointer-events-none absolute right-2 top-9 z-20 rounded bg-slate-800 p-3 text-sm text-white shadow-lg" style="width:min(26rem, 95%)" hidden>Detaylar için müşteri adına tıklayın. e-Faturalar vergi numarasıyla, e-Arşiv faturaları seçilen etiketin carisiyle eşleştirilir. Etiketsiz e-Arşiv faturaları e-Arşiv Trendyol hesabına aktarılır. Eksik cariler yetkiniz varsa oluşturulur.</div>`);
+      const help = titlebar.querySelector('[data-invoice-help]');
+      const tip = titlebar.querySelector('[role="tooltip"]');
+      help.onmouseenter = help.onfocus = help.onclick = () => tip.hidden = false;
+      help.onmouseleave = help.onblur = () => tip.hidden = true;
+      help.onkeydown = event => { if (event.key === 'Escape') tip.hidden = true; };
+    }
+    win.body.innerHTML = `<div class="flex h-full flex-col">
+      <div class="flex flex-wrap items-center gap-2 border-b p-2">
+        <select class="form-input" style="width:auto;height:2.25rem;padding-block:0" aria-label="Belge türü" data-status>
+          <option value="">Tüm satış faturaları</option>
+          <option value="e_invoice_sent" title="Gönderilmiş tüm e-Fatura senaryolarını içerir">Ticari e-Fatura</option>
+          <option value="e_archive_sent">e-Arşiv Fatura</option>
+        </select>
+        <select class="form-input" style="width:auto;height:2.25rem;padding-block:0" aria-label="Bu sayfadaki yerel durum" data-match>
+          <option value="">Tümü</option><option value="exists">Bizde var</option>
+          <option value="missing">Bizde yok</option><option value="review">Kontrol gerekli</option>
+        </select>
+        <button type="button" class="toolbar-button" data-refresh title="Faturaları yenile">↻ Yenile</button>
+      </div>
+      <div class="min-h-0 flex-1 overflow-auto" data-grid></div>
+      <footer class="flex flex-wrap items-center gap-3 border-t p-3">
+        <span data-summary class="ml-auto text-sm" aria-live="polite"></span>
+        <button class="toolbar-button" data-prev>←</button><button class="toolbar-button" data-next>→</button>
+      </footer></div>`;
     const selected = new Set();
     const importButton = document.createElement('button');
     importButton.className = 'toolbar-button';
-    importButton.textContent = 'Seçilen e-Faturaları İçe Aktar';
+    importButton.textContent = 'Seçilen Faturaları İçe Aktar';
     importButton.disabled = true;
-    if (permissions.has('table:faturabaslik')) win.body.querySelector('[data-refresh]').after(importButton);
-    const resultBox = document.createElement('div');
-    resultBox.className = 'border-b p-3 text-sm whitespace-pre-line';
-    resultBox.setAttribute('aria-live', 'polite');
-    win.body.querySelector('[data-grid]').before(resultBox);
+    if (permissions.has('table:faturabaslik')) win.body.querySelector('footer').prepend(importButton);
+    const importErrors = new Map();
     let page = 1, pages = 1, rows = [], busy = false;
-    const eligible = row => permissions.has('table:faturabaslik') && row.importable && row.match.status === 'missing';
+    const canImport = row => permissions.has('table:faturabaslik') && row.importable && row.match.status === 'missing';
+    const eligible = row => canImport(row) && (row.document_type !== 'e_archives' || row.tags.length < 2 || !!row.tagId);
+    const accountPreview = row => {
+      if (row.document_type !== 'e_archives' || !canImport(row)) return '';
+      if (!row.tags.length) return '<div class="text-xs text-slate-500">e-Arşiv Trendyol</div>';
+      if (row.tags.length === 1) return `<div class="text-xs text-slate-500">e-Arşiv ${escapeHtml(row.tags[0].name)}</div>`;
+      return `<select class="form-input" aria-label="Cari etiketi" data-tag-for="${escapeHtml(row.id)}">
+        <option value="">Cari etiketi seçin</option>
+        ${row.tags.map(tag => `<option value="${escapeHtml(tag.id)}" ${tag.id === row.tagId ? 'selected' : ''}>e-Arşiv ${escapeHtml(tag.name)}</option>`).join('')}
+      </select>`;
+    };
+    const amount = new Intl.NumberFormat('tr-TR', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+    const formatTotal = (value, currency) => {
+      if (value == null || value === '' || !Number.isFinite(Number(value))) return '—';
+      return `${amount.format(Number(value))} ${currency === 'TRL' || currency === 'TRY' ? 'TL' : currency || ''}`.trim();
+    };
     const controls = () => {
       win.body.querySelectorAll('button,select,input').forEach(input => input.disabled = busy);
       importButton.disabled = busy || selected.size === 0;
@@ -594,7 +705,15 @@
     const render = () => {
       const filter = win.body.querySelector('[data-match]').value;
       const visible = rows.filter(row => !filter || row.match.status === filter);
-      grid.innerHTML = `<table class="w-full text-sm"><thead><tr class="bg-slate-200"><th class="p-2"><input type="checkbox" data-select-invoices aria-label="Bu sayfadaki uygun e-Faturaları seç"></th>${['Fatura No','Tarih','Müşteri','Tutar','Paraşüt durumu','Yerel durum','Yerel fatura'].map(label => `<th class="p-2 text-left">${label}</th>`).join('')}</tr></thead><tbody>${visible.map(row => `<tr class="border-b"><td class="p-2">${eligible(row) ? `<input type="checkbox" data-import-id="${escapeHtml(row.id)}" aria-label="${escapeHtml(row.number)} seç" ${selected.has(String(row.id)) ? 'checked' : ''}>` : ''}</td><td class="p-2">${escapeHtml(row.number || '—')}<div class="text-xs text-slate-500">#${escapeHtml(row.id)}</div></td><td class="p-2 whitespace-nowrap">${escapeHtml(row.date)}</td><td class="p-2">${escapeHtml(row.customer)}</td><td class="p-2 whitespace-nowrap">${escapeHtml(row.total)} ${escapeHtml(row.currency)}</td><td class="p-2">${escapeHtml(row.print_status || row.item_type)}</td><td class="p-2"><strong>${({exists:'Bizde var', missing:'Bizde yok', review:'Kontrol gerekli'})[row.match.status]}</strong><div class="text-xs text-slate-500">${escapeHtml(row.match.reason)}</div></td><td class="p-2">${row.match.local_ids.map(id => permissions.has('table:faturabaslik') ? `<button class="toolbar-button" data-local-invoice="${Number(id)}">#${Number(id)} Aç</button>` : `#${Number(id)}`).join(' ')}</td></tr>`).join('') || '<tr><td colspan="8" class="p-6 text-center">Bu sayfada eşleşen fatura yok.</td></tr>'}</tbody></table>`;
+      grid.innerHTML = `<table class="w-full text-sm"><thead><tr class="bg-slate-200"><th class="p-2"><input type="checkbox" data-select-invoices aria-label="Bu sayfadaki uygun faturaları seç"></th>${['Fatura No','Tarih','Müşteri','Tutar','Paraşüt durumu','Yerel durum','Yerel fatura'].map(label => `<th class="p-2 ${label === 'Tutar' ? 'text-right' : 'text-left'}">${label}</th>`).join('')}</tr></thead><tbody>${visible.map(row => `<tr class="border-b"><td class="p-2">${eligible(row) ? `<input type="checkbox" data-import-id="${escapeHtml(row.id)}" aria-label="${escapeHtml(row.number)} seç" ${selected.has(String(row.id)) ? 'checked' : ''}>` : ''}</td><td class="p-2">${escapeHtml(row.number || '—')}<div class="text-xs text-slate-500">#${escapeHtml(row.id)}</div></td><td class="p-2 whitespace-nowrap">${escapeHtml(row.date)}</td><td class="p-2"><button type="button" class="text-left text-blue-700 underline" data-remote-invoice="${escapeHtml(row.id)}" title="Paraşüt faturasını aç">${escapeHtml(row.customer || 'Faturayı aç')}</button>${accountPreview(row)}</td><td class="p-2 whitespace-nowrap text-right">${escapeHtml(formatTotal(row.total, row.currency))}</td><td class="p-2">${escapeHtml(parasutDocumentLabel(row))}</td><td class="p-2"><strong>${({exists:'Bizde var', missing:'Bizde yok', review:'Kontrol gerekli'})[row.match.status]}</strong><div aria-live="polite" class="text-xs ${importErrors.has(String(row.id)) ? 'text-red-700' : 'text-slate-500'}">${escapeHtml(importErrors.get(String(row.id)) || row.match.reason)}</div></td><td class="p-2">${row.match.local_ids.map(id => permissions.has('table:faturabaslik') ? `<button class="toolbar-button" data-local-invoice="${Number(id)}">#${Number(id)} Aç</button>` : `#${Number(id)}`).join(' ')}</td></tr>`).join('') || '<tr><td colspan="8" class="p-6 text-center">Bu sayfada eşleşen fatura yok.</td></tr>'}</tbody></table>`;
+      grid.querySelectorAll('[data-tag-for]').forEach(input => input.onchange = () => {
+        const row = rows.find(item => String(item.id) === input.dataset.tagFor);
+        row.tagId = input.value;
+        importErrors.delete(String(row.id));
+        selected.delete(String(row.id));
+        render();
+      });
+      grid.querySelectorAll('[data-remote-invoice]').forEach(button => button.onclick = () => openParasutInvoiceDetail(button.dataset.remoteInvoice));
       grid.querySelectorAll('[data-local-invoice]').forEach(button => button.onclick = () => openInvoice(Number(button.dataset.localInvoice)));
       const eligibleRows = visible.filter(eligible);
       const all = grid.querySelector('[data-select-invoices]');
@@ -609,12 +728,14 @@
     };
     const load = async target => {
       if (busy) return;
-      busy = true; selected.clear(); resultBox.textContent = '';
+      busy = true; selected.clear();
       win.body.querySelectorAll('button,select').forEach(input => input.disabled = true);
       grid.innerHTML = '<div class="p-6">Paraşüt faturaları yükleniyor…</div>';
       try {
         const data = await parasutApi('invoices', null, {page:target, print_status:win.body.querySelector('[data-status]').value});
-        page = data.page; pages = data.pages; rows = data.rows; render();
+        page = data.page; pages = data.pages; rows = data.rows;
+        for (const row of rows) if (!row.importable) importErrors.delete(String(row.id));
+        render();
         win.body.querySelector('[data-summary]').textContent = `Sayfa ${page} / ${pages} · Toplam ${data.total} fatura`;
       } catch (error) { grid.innerHTML = `<p class="p-6 text-red-700" role="alert">${escapeHtml(error.message)}</p>`; }
       finally {
@@ -627,16 +748,21 @@
     importButton.onclick = async () => {
       if (busy || !selected.size) return;
       const ids = [...selected];
-      busy = true; win.dirty = true; controls(); resultBox.textContent = '';
+      busy = true; win.dirty = true; controls();
       try {
         for (const id of ids) {
           const row = rows.find(item => String(item.id) === id);
+          importErrors.delete(id);
+          row.match.reason = 'İçe aktarılıyor…';
+          render();
           try {
-            const result = await parasutApi('import_invoice', {id});
+            const tag_id = row.document_type === 'e_archives' ? (row.tagId || row.tags[0]?.id || '') : undefined;
+            const result = await parasutApi('import_invoice', {id, tag_id});
             row.match = {status:'exists', reason:result.status === 'imported' ? 'İçe aktarıldı' : 'Zaten kayıtlı', local_ids:[result.local_id]};
             row.importable = false; selected.delete(id);
-            resultBox.textContent += `${row.number}: ${row.match.reason} (#${result.local_id})${result.created_customer ? ' · Yeni cari oluşturuldu' : ''}${result.unlinked_products ? ` · ${result.unlinked_products} satır stok kartına bağlanamadı` : ''}\n`;
-          } catch (error) { resultBox.textContent += `${row.number || id}: ${error.message}\n`; }
+            if (result.archive_status === 'reporting') row.match.reason += ' · Raporlama sürüyor';
+            row.match.reason += `${result.archive_account ? ` · ${result.archive_account}` : ''}${result.created_customer ? ' · Yeni cari oluşturuldu' : ''}${result.unlinked_products ? ` · ${result.unlinked_products} satır stok kartına bağlanamadı` : ''}`;
+          } catch (error) { importErrors.set(id, error.message); row.match.reason = 'İçe aktarılamadı.'; }
           render();
         }
       } finally { busy = false; win.dirty = false; render(); }
@@ -654,14 +780,16 @@
       const data = await response.json();
       if (!response.ok) throw new Error(data.error || 'Üreticiler yüklenemedi.');
       win.body.innerHTML = `<form class="flex h-full flex-col gap-3 p-4">
-        <p class="text-sm text-slate-600">Seçilen üreticilerin tüm ürünleri aktarılır; ürün listesindeki arama ve diğer filtreler uygulanmaz.</p>
+        ${syncMode ? '<div data-last-export class="text-sm"></div><p class="text-xs text-slate-600">En az 10 ürünü olan üreticiler listelenir. Yeni bir aktarım başlatmak firmanın son aktarımının yerini alır.</p>' : '<p class="text-sm text-slate-600">Excel aktarımı önceki aktarımlardan bağımsızdır.</p>'}
         <input class="form-input" data-producer-search aria-label="Üretici ara" placeholder="Üretici adı veya ID ara…">
         <div class="flex gap-2"><button type="button" class="toolbar-button" data-select-all>Görünenleri seç</button><button type="button" class="toolbar-button" data-clear>Tümünü temizle</button><span class="ml-auto text-sm" data-count aria-live="polite"></span></div>
         <fieldset class="min-h-0 flex-1 overflow-auto rounded border border-slate-300 bg-white p-2" aria-label="Aktarılacak üreticiler" data-producers></fieldset>
         <label class="flex items-center gap-2 text-sm"><input type="checkbox" name="exclude_zero">Fiyatı sıfır olan ürünleri hariç tut</label>
-        <div class="flex gap-3"><label class="flex-1 text-sm">KDV oranı (tüm ürünler)<select class="form-input" name="vat"><option value="0">%0</option><option value="1">%1</option><option value="10">%10</option><option value="20">%20</option></select></label><label class="flex-1 text-sm">Birim (tüm ürünler)<input class="form-input" name="unit" value="Adet" required maxlength="100"></label></div>
-        <p class="text-xs text-slate-500">Satış fiyatı: eder · ${syncMode ? 'Kod ve barkod: barkod1 (boşsa ISBN); boş veya tekrarlanan kodlar atlanır.' : 'Kod: ürün ID · Barkod: barkod1 (boşsa ISBN).'} KDV oranı ve birim tüm ürünlere uygulanır. KDV dahil: E · Alış fiyatı: 0. Döviz uygulama ayarından alınır. Stok alanları boş bırakılır.</p>
+        ${syncMode ? '<label class="flex items-center gap-2 text-sm"><input type="checkbox" name="full">Tam aktarım (daha önce aktarılan ürünleri de güncelle)</label>' : ''}
+        <div class="flex gap-3"><label class="flex-1 text-sm">İndirim (%)<input class="form-input" type="number" name="discount" min="0" max="100" step="0.01" value="0" required></label><label class="flex-1 text-sm">KDV oranı (tüm ürünler)<select class="form-input" name="vat"><option value="0">%0</option><option value="1">%1</option><option value="10">%10</option><option value="20">%20</option></select></label><label class="flex-1 text-sm">Birim (tüm ürünler)<input class="form-input" name="unit" value="Adet" required maxlength="100"></label></div>
+        <p class="text-xs text-slate-500">Satış fiyatı: eder · ${syncMode ? 'Kod ve barkod: barkod1 (boşsa ISBN); boş veya tekrarlanan kodlar atlanır.' : 'Kod: ürün ID · Barkod: barkod1 (boşsa ISBN).'} KDV oranı ve birim tüm ürünlere uygulanır. ${syncMode ? 'KDV hariç' : 'KDV dahil'} indirimli fiyat tam sayıya yuvarlanır. · Alış fiyatı: 0. Döviz uygulama ayarından alınır. Stok alanları boş bırakılır.</p>
         <div class="text-sm text-red-700" data-error role="alert"></div>
+        ${syncMode ? '' : '<div data-downloads class="text-sm" hidden></div>'}
         <div class="flex justify-end gap-2"><button type="button" class="toolbar-button" data-cancel>Vazgeç</button><button type="submit" class="toolbar-button">${syncMode ? 'Aktarımı Önizle' : '⇩ Paraşüt Excel İndir'}</button></div>
       </form>`;
       const form = win.body.querySelector('form');
@@ -684,6 +812,65 @@
       };
       form.querySelector('[data-select-all]').onclick = () => { list.querySelectorAll('[data-producer-row]').forEach(row => { if (!row.hidden) row.querySelector('input').checked = true; }); update(); };
       form.querySelector('[data-clear]').onclick = () => { list.querySelectorAll('input').forEach(input => { input.checked = false; }); update(); };
+      const downloads = data.downloads || [];
+      const renderDownloads = () => {
+        const panel = form.querySelector('[data-downloads]');
+        if (!panel) return;
+        panel.hidden = !downloads.length;
+        if (panel.hidden) return;
+        panel.innerHTML = `<p class="text-xs text-slate-600">Paraşüt’e yüklediğiniz dosyaları seçin. İşaretlenen ürünler yalnızca tam aktarımda tekrar gönderilir.</p>
+          <div class="overflow-auto" style="max-height: 5rem">${downloads.map((file,i) => `<label class="flex items-center gap-2"><input type="checkbox" value="${escapeHtml(file.token)}" ${i === 0 ? 'checked' : ''}>${new Date(file.time * 1000).toLocaleString('tr-TR')} · ${file.count} ürün · Firma #${escapeHtml(file.company)}</label>`).join('')}</div>
+          <button type="button" class="toolbar-button" data-mark>İndirilen Ürünleri Eklendi Olarak İşaretle</button>`;
+        const mark = panel.querySelector('[data-mark]');
+        panel.onchange = () => mark.disabled = !panel.querySelector('input:checked');
+        mark.onclick = async () => {
+          if (downloading) return;
+          const tokens = [...panel.querySelectorAll('input:checked')].map(input => input.value);
+          const error = form.querySelector('[data-error]');
+          error.textContent = '';
+          downloading = true; update();
+          panel.querySelectorAll('button,input').forEach(control => control.disabled = true);
+          try {
+            const response = await fetch('parasut_export.php?action=mark_added', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({tokens})});
+            const result = await response.json();
+            if (!response.ok) throw new Error(result.error || 'İşaretleme başarısız.');
+            for (const token of tokens) downloads.splice(downloads.findIndex(file => file.token === token), 1);
+            renderDownloads();
+            toast(`${result.count} ürün eklendi olarak işaretlendi.`);
+          } catch (failure) { error.textContent = failure.message; }
+          finally {
+            downloading = false; update();
+            panel.querySelectorAll('button,input').forEach(control => control.disabled = false);
+          }
+        };
+      };
+      renderDownloads();
+      if (syncMode && data.last) {
+        const last = data.last, settings = last.settings;
+        const panel = form.querySelector('[data-last-export]');
+        panel.innerHTML = `<p>Son aktarım · ${new Date(last.updated * 1000).toLocaleString('tr-TR')} · ${last.done} / ${last.total} işlendi · ${last.skipped} atlandı</p>
+          <div class="flex gap-2 mt-2"><button type="button" class="toolbar-button" data-resume>${last.done === last.total ? 'Sonuçları Gör' : 'Kaldığım Yerden Devam Et'}</button>
+          <button type="button" class="toolbar-button" data-restart>Yeniden Başlat</button></div>`;
+        panel.querySelector('[data-resume]').onclick = async event => {
+          const resume = event.currentTarget;
+          resume.disabled = true;
+          try {
+            openParasutSyncPreview(await parasutApi('resume', null, {plan_id:last.plan_id}));
+            closeWindow(win);
+          } catch (error) { form.querySelector('[data-error]').textContent = error.message; }
+          finally { resume.disabled = false; }
+        };
+        panel.querySelector('[data-restart]').onclick = () => {
+          const ids = new Set(settings.producer_ids.map(String));
+          list.querySelectorAll('input').forEach(input => input.checked = ids.has(input.value));
+          for (const key of ['vat','discount','unit']) form.elements[key].value = settings[key];
+          form.elements.exclude_zero.checked = settings.exclude_zero;
+          update();
+          form.querySelector('[data-error]').textContent = list.querySelectorAll('input:checked').length === ids.size
+            ? '' : 'Bazı üreticiler artık listede değil. Seçimi kontrol edin.';
+          if (!button.disabled && !form.querySelector('[data-error]').textContent) form.requestSubmit();
+        };
+      }
       form.querySelector('[data-cancel]').onclick = () => closeWindow(win);
       form.onsubmit = async event => {
         event.preventDefault();
@@ -693,9 +880,12 @@
         button.textContent = 'Hazırlanıyor…';
         try {
           const payload = {producer_ids: [...list.querySelectorAll('input:checked')].map(input => input.value), exclude_zero: form.elements.exclude_zero.checked, vat: Number(form.elements.vat.value), unit: form.elements.unit.value.trim()};
+          payload.discount = form.elements.discount.valueAsNumber;
           if (syncMode) {
+            payload.full = form.elements.full.checked;
             const plan = await parasutApi('preview', payload);
             openParasutSyncPreview(plan);
+            if (plan.total) closeWindow(win);
             return;
           }
           const response = await fetch('parasut_export.php', {method: 'POST', headers: {'Content-Type': 'application/json', 'X-CSRF-Token': csrf}, body: JSON.stringify(payload)});
@@ -703,6 +893,12 @@
           const url = URL.createObjectURL(await response.blob());
           const link = document.createElement('a'); link.href = url; link.download = 'parasut_hizmet_ve_urunler.xlsx';
           document.body.append(link); link.click(); link.remove(); setTimeout(() => URL.revokeObjectURL(url), 10000);
+          const info = response.headers.get('X-Parasut-Download');
+          if (info) {
+            const file = JSON.parse(info);
+            downloads.splice(0, downloads.length, file, ...downloads.filter(old => old.company === file.company).slice(0, 9));
+            renderDownloads();
+          }
           toast('Paraşüt Excel dosyası indirildi.');
         } catch (error) { errorBox.textContent = error.message; }
         finally { downloading = false; button.textContent = syncMode ? 'Aktarımı Önizle' : '⇩ Paraşüt Excel İndir'; update(); }
@@ -744,12 +940,32 @@
     return win;
   }
 
+  function invoiceReceiverCell(row) {
+    const clean = name => String(name ?? '').trim().replace(/\s+/g, ' ');
+    const cari = clean(row.__cari_name), receiver = clean(row.AliciAd);
+    const primary = cari || receiver || '—';
+    const different = cari && receiver && cari.localeCompare(receiver, 'tr', {sensitivity:'accent'}) !== 0;
+    const suffix = different ? ` (${receiver})` : '';
+    return `<td class="max-w-md truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs" title="${escapeHtml(primary + suffix)}">${escapeHtml(primary)}${suffix ? `<span class="text-slate-500">${escapeHtml(suffix)}</span>` : ''}</td>`;
+  }
+
   async function loadGrid(win) {
     const grid = win.body.querySelector('[data-grid]');
     grid.innerHTML = '<div class="p-8 text-center text-sm text-slate-500">Kayıtlar yükleniyor…</div>';
     try {
       const s = win.state;
       const data = await api(dataUrlForWindow(win,s.page,s.perPage));
+      const balanceIndex = s.table === 'adresdefteri' ? data.columns.indexOf('Bakiye') : -1;
+      if (balanceIndex >= 0 && !win.body.querySelector('[data-balance-filter]')) {
+        grid.insertAdjacentHTML('beforebegin', `<div class="flex items-center gap-3 border-b border-slate-300 bg-slate-50 px-3 py-2 text-xs">
+          <select data-balance-filter aria-label="Bakiye filtresi" class="rounded border border-slate-300 bg-white px-2 py-1">
+            <option value="">Tüm cariler</option><option value="debit">Borçlu (+)</option>
+            <option value="credit">Alacaklı (−)</option><option value="zero">Bakiyesi sıfır</option>
+          </select>Ekstreyi açmak için bakiyeye tıklayın. (+) Cari borçlu, (−) cari alacaklı.</div>`);
+        const filter = win.body.querySelector('[data-balance-filter]');
+        filter.value = s.balance || '';
+        filter.onchange = () => { s.balance = filter.value; s.page = 1; scheduleSaveOpenWindows(); loadGrid(win); };
+      }
       s.pages = data.pages;
       s.perPage = data.per_page;
       const joinedColumns = new Set(data.joined_columns || []);
@@ -769,7 +985,7 @@
       const rows = data.rows.map((row, rowIndex) => {
         const availableActions = actionsForRow(row);
         const actionCell = `<td class="sticky left-0 z-10 w-4 border-r border-slate-200 bg-slate-50 px-2 py-1 text-xs"><button type="button" data-row-action-trigger="${rowIndex}" class="w-full select-none rounded border border-slate-300 bg-white px-2 py-1 text-center font-medium text-blue-700 hover:bg-blue-50 disabled:cursor-not-allowed disabled:text-slate-400" ${availableActions.length ? '' : 'disabled'}>+</button></td>`;
-        return `<tr data-id="${escapeHtml(row.ID)}" class="cursor-pointer border-b border-slate-200 hover:bg-blue-50">${actionCell}${data.columns.map(column => { const rawValue = row[column]; const value = moneyColumns.has(column) ? formatMoney(rawValue, data.currency) : String(rawValue ?? ''); const stateClass = joinedColumns.has(column) && value.startsWith('Silinmiş kayıt') ? ' font-medium italic text-red-700' : joinedColumns.has(column) && value === '—' ? ' text-slate-400' : ''; const moneyClass = moneyColumns.has(column) ? ' text-right tabular-nums' : ''; return `<td class="max-w-72 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${stateClass}${moneyClass}" title="${escapeHtml(value)}">${escapeHtml(value)}${s.table === 'faturabaslik' && column === 'faturaNo' && row.__pdf_url ? ` <a href="${escapeHtml(row.__pdf_url)}" target="_blank" rel="noopener" data-invoice-pdf title="Orijinal PDF dosyasını aç" aria-label="Orijinal PDF dosyasını aç" class="ml-2 text-red-700">▤ PDF</a>` : ''}</td>`; }).join('')}</tr>`;
+        return `<tr data-id="${escapeHtml(row.ID)}" class="cursor-pointer border-b border-slate-200 hover:bg-blue-50">${actionCell}${data.columns.map(column => { if (s.table === 'faturabaslik' && column === 'AliciAd') return invoiceReceiverCell(row); const rawValue = row[column]; const value = displayedCellValue(data, column, rawValue); const stateClass = joinedColumns.has(column) && value.startsWith('Silinmiş kayıt') ? ' font-medium italic text-red-700' : joinedColumns.has(column) && value === '—' ? ' text-slate-400' : ''; const moneyClass = moneyColumns.has(column) ? ' text-right tabular-nums' : ''; return `<td class="max-w-72 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${stateClass}${moneyClass}" title="${escapeHtml(value)}">${escapeHtml(value)}${s.table === 'faturabaslik' && column === 'faturaNo' && row.__pdf_url ? ` <a href="${escapeHtml(row.__pdf_url)}" target="_blank" rel="noopener" data-invoice-pdf title="Orijinal PDF dosyasını aç" aria-label="Orijinal PDF dosyasını aç" class="ml-2 text-red-700">▤ PDF</a>` : ''}</td>`; }).join('')}</tr>`;
       }).join('');
       grid.innerHTML = `<table class="min-w-full border-collapse"><thead><tr><th class="sticky left-0 top-0 z-30 border-b border-r border-slate-300 bg-slate-200 px-2 py-2 text-left text-xs font-semibold"></th>${header}</tr></thead><tbody>${rows || `<tr><td colspan="${data.columns.length + 1}" class="p-10 text-center text-sm text-slate-500">Kayıt bulunamadı.</td></tr>`}</tbody></table>`;
       grid.querySelectorAll('[data-invoice-pdf]').forEach(link => { link.onclick = event => event.stopPropagation(); link.ondblclick = event => event.stopPropagation(); });
@@ -779,6 +995,18 @@
         const invoiceId = invoiceIdForTableRow(s.table, row);
         if (invoiceId > 0) tableRow.title = 'Çift tıklayın: faturayı aç';
         tableRow.ondblclick = () => openPrimaryRow(row, tableRow.dataset.id);
+        if (balanceIndex >= 0) {
+          const cell = tableRow.cells[balanceIndex + 1];
+          const button = document.createElement('button');
+          button.className = 'text-blue-700 underline';
+          button.textContent = cell.textContent;
+          button.title = 'Cari Hesap Ekstresi';
+          button.ondblclick = event => event.stopPropagation();
+          button.onclick = () => openReport('cari_statement', row.ID, button.title, {
+            title: row.FirmaAd || [row.Ad,row.Soyad].join(' '), lookup:{table:'adresdefteri',label:'FirmaAd',id:row.ID}
+          });
+          cell.replaceChildren(button);
+        }
       });
       grid.querySelectorAll('[data-row-action-trigger]').forEach(trigger => trigger.onclick = event => {
         event.preventDefault(); event.stopPropagation();
@@ -922,12 +1150,8 @@
             onSaved: data => {
               if (!win.el.isConnected) return;
               const relation = form.querySelector('[name="MusteriID"]').closest('[data-relation]');
-              relation.querySelector('input[type="hidden"]').value = String(data.id);
               const name = data.record.FirmaAd || imported.header.AliciAd;
-              const search = relation.querySelector('[data-relation-search]');
-              search.value = `#${data.id} — ${name}`;
-              relation.querySelector('[data-options]').classList.add('hidden');
-              search.dispatchEvent(new Event('change', {bubbles:true}));
+              relation.dispatchEvent(new CustomEvent('lookup-select', {detail: {ID:data.id, label:name}}));
               win.dirty = true;
               createCari.disabled = true; createCari.textContent = '✓ Yeni cari faturaya bağlandı';
               const status = document.createElement('span'); status.className = 'ml-2 font-semibold';
@@ -985,11 +1209,10 @@
         form.querySelector('[data-customer-tax-number]').textContent = imported.header.AliciVergiNo || '—';
         form.querySelector('[data-customer-tax-office]').textContent = imported.header.AliciVergiD || '—';
       }
-      customer.closest('[data-relation]').addEventListener('input', clearCustomer);
-      customer.closest('[data-relation]').addEventListener('change', async () => {
+      customer.addEventListener('change', async () => {
         const id = customer.value;
         clearCustomer();
-        if (!id) return;
+        if (!Number(id)) return;
         try {
           const data = await api(`?action=invoice_customer&id=${encodeURIComponent(id)}`);
           if (id !== customer.value || !data.record) return;
@@ -1065,7 +1288,7 @@
       };
       form.onsubmit = async event => {
         event.preventDefault();
-        if (!customer.value) { toast('Cari seçin.', 'error'); return; }
+        if (!Number(customer.value)) { toast('Cari seçin.', 'error'); return; }
         if (!lines.length) { toast('En az bir fatura satırı ekleyin.', 'error'); return; }
         if (search.value.trim()) { toast('Arama alanındaki ürünü Enter ile ekleyin veya aramayı temizleyin.', 'error'); search.focus(); return; }
         const button = form.querySelector('[type="submit"]'); button.disabled = true;
@@ -1128,7 +1351,7 @@
         win.body.querySelector('[data-edit-header]').after(link);
       }
       const address = [h.AliciAdres, h.AliciIlce, h.AliciSehir].filter(Boolean).join(' / ') || '—';
-      win.body.querySelector('[data-invoice-header]').innerHTML = `<div class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4"><div><span class="block text-xs text-slate-500">Fatura No / ID</span><strong>${escapeHtml(h.faturaNo || '—')} <span class="font-normal text-slate-400">#${escapeHtml(h.ID)}</span></strong></div><div><span class="block text-xs text-slate-500">Tarih / Vade</span><strong>${escapeHtml(h.FaturaTarih || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.FaturaVade || '')}</span></div><div><span class="block text-xs text-slate-500">Cari / Alıcı</span><strong>${escapeHtml(h.Musteri || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.AliciTelefon || '')}</span><div class="mt-2 text-xs"><span class="text-slate-500">Vergi No: </span><span>${escapeHtml(h.AliciVergiNo || '—')}</span></div><div class="text-xs"><span class="text-slate-500">Vergi Dairesi: </span><span>${escapeHtml(h.AliciVergiD || '—')}</span></div></div><div><span class="block text-xs text-slate-500">Tür / Ödeme</span><strong>${escapeHtml(h.FaturaTuruAdi || '—')}</strong><span class="ml-2 text-xs text-slate-500">${Number(h.odemeYapildi) ? 'Ödendi' : 'Ödenmedi'}</span></div><div class="md:col-span-2"><span class="block text-xs text-slate-500">Teslimat adresi</span><span>${escapeHtml(address)}</span></div><div class="text-right tabular-nums"><span class="block text-xs text-slate-500">Ara toplam / İndirim / KDV</span><span>${invoiceMoney(h.OnToplam, data.currency)} / ${invoiceMoney(h.Indirim, data.currency)} / ${invoiceMoney(h.KDV, data.currency)}</span></div><div class="rounded bg-emerald-50 px-3 py-1 text-right tabular-nums text-emerald-800"><span class="block text-xs">Genel Toplam</span><strong class="text-lg">${invoiceMoney(h.Toplam, data.currency)}</strong></div>${h.FaturaNotlar ? `<div class="md:col-span-4"><span class="block text-xs text-slate-500">Notlar</span><span>${escapeHtml(h.FaturaNotlar)}</span></div>` : ''}</div>`;
+      win.body.querySelector('[data-invoice-header]').innerHTML = `<div class="grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4"><div><span class="block text-xs text-slate-500">Fatura No / ID</span><strong>${escapeHtml(h.faturaNo || '—')} <span class="font-normal text-slate-400">#${escapeHtml(h.ID)}</span></strong></div><div><span class="block text-xs text-slate-500">Tarih / Vade</span><strong>${escapeHtml(h.FaturaTarih || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.FaturaVade || '')}</span></div><div><span class="block text-xs text-slate-500">Cari / Alıcı</span><strong>${escapeHtml(h.Musteri || '—')}</strong><span class="ml-2 text-xs text-slate-500">${escapeHtml(h.AliciTelefon || '')}</span><div class="mt-2 text-xs"><span class="text-slate-500">Vergi No: </span><span>${escapeHtml(h.AliciVergiNo || '—')}</span></div><div class="text-xs"><span class="text-slate-500">Vergi Dairesi: </span><span>${escapeHtml(h.AliciVergiD || '—')}</span></div></div><div><span class="block text-xs text-slate-500">Tür / Ödeme</span><strong>${escapeHtml(h.FaturaTuruAdi || '—')}</strong><span class="ml-2 text-xs text-slate-500">${Number(h.odemeYapildi) ? 'Ödendi' : 'Ödenmedi'}</span></div><div class="md:col-span-2"><span class="block text-xs text-slate-500">Teslimat adresi</span><span>${escapeHtml(address)}</span></div><div class="text-right tabular-nums"><span class="block text-xs text-slate-500">Ara toplam / İndirim / KDV</span><span>${invoiceMoney(h.OnToplam, data.currency)} / ${invoiceMoney(h.Indirim, data.currency)} / ${invoiceMoney(h.KDV, data.currency)}</span></div><div class="rounded bg-emerald-50 px-3 py-1 text-right tabular-nums text-emerald-800"><span class="block text-xs">Genel Toplam</span><strong class="text-lg">${invoiceMoney(h.Toplam, data.currency)}</strong></div>${h.FaturaNotlar ? `<div class="md:col-span-4"><span class="block text-xs text-slate-500">${h.FaturaNotlar.startsWith('Parasut e-Arsiv ') ? 'Açıklama' : 'Notlar'}</span><span class="whitespace-pre-line break-words">${escapeHtml(h.FaturaNotlar)}</span></div>` : ''}</div>`;
       const moneyColumns = moneyColumnSet(data);
       const header = data.columns.map(column => `<th data-sort="${escapeHtml(column)}" class="sticky top-0 cursor-pointer whitespace-nowrap border-b border-r border-slate-300 bg-slate-200 px-3 py-2 ${moneyColumns.has(column) ? 'text-right' : 'text-left'} text-xs font-semibold text-slate-700 hover:bg-slate-300">${escapeHtml(column)}${data.sort === column ? (data.dir === 'asc' ? ' ↑' : ' ↓') : ''}</th>`).join('');
       const rows = data.rows.map((row, index) => `<tr data-id="${escapeHtml(row.ID)}" class="border-b border-slate-200 hover:bg-blue-50"><td class="border-r border-slate-100 px-3 py-2 text-xs text-right tabular-nums">${(data.page - 1) * data.per_page + index + 1}</td>${data.columns.map(column => { const value=moneyColumns.has(column)?formatMoney(row[column],data.currency):String(row[column]??''); return `<td class="max-w-80 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${moneyColumns.has(column)?' text-right tabular-nums':''}" title="${escapeHtml(value)}">${column === 'ISBN' ? invoiceProductButton(row.__urunID) : ''}${escapeHtml(value)}</td>`; }).join('')}</tr>`).join('');
@@ -1154,13 +1377,29 @@
     if (win.loaded) return win;
     win.loaded = true;
     win.kind = 'report';
-    win.state = {...{page: 1, perPage: 250, q: '', sort: 'FaturaTarih', dir: 'desc'}, ...(restoredState || {}), report, id, label, titleLookup: relationshipContext?.lookup || restoredState?.titleLookup || null};
+    const statement = report === 'cari_statement';
+    win.state = {...{page: 1, perPage: 250, q: '', sort: statement ? 'Tarih' : 'FaturaTarih', dir: 'desc'}, ...(restoredState || {}), report, id, label, titleLookup: relationshipContext?.lookup || restoredState?.titleLookup || null};
     scheduleSaveOpenWindows();
     win.body.innerHTML = `<div class="flex h-full flex-col"><div class="flex shrink-0 items-center gap-2 border-b border-slate-300 bg-slate-200 p-2"><button class="toolbar-button" data-refresh>↻ Yenile</button><button class="toolbar-button" data-export>⇩ Excel</button><button class="toolbar-button" data-print>▧ Yazdır / PDF</button><span class="rounded-full border border-blue-300 bg-blue-50 px-3 py-1 text-xs font-medium text-blue-800">Kayıt #${escapeHtml(id)}</span><div class="ml-auto relative"><input class="form-input w-72 pr-9" data-search placeholder="Fatura, cari veya ürün ara…"><span class="absolute right-3 top-2 text-slate-400">⌕</span></div></div><div class="grid grid-cols-2 gap-px border-b border-slate-300 bg-slate-300 text-sm"><div class="bg-emerald-50 px-4 py-2 text-emerald-800"><span class="text-xs">Net Satış Adedi</span><strong class="ml-2" data-net-quantity>—</strong></div><div class="bg-emerald-50 px-4 py-2 text-emerald-800"><span class="text-xs">Net Satış Tutarı</span><strong class="ml-2" data-net-total>—</strong></div></div><div class="min-h-0 flex-1 overflow-auto bg-white" data-grid></div><div class="flex h-11 shrink-0 items-center gap-3 border-t border-slate-300 bg-slate-100 px-3 text-sm"><span data-summary class="whitespace-nowrap text-slate-500"></span><label class="flex items-center gap-1 whitespace-nowrap text-xs text-slate-600">Satır <select data-per-page class="rounded border border-slate-300 bg-white px-2 py-1 text-xs"><option value="50">50</option><option value="100">100</option><option value="250" selected>250</option><option value="500">500</option><option value="1000">1000</option></select></label><div class="ml-auto flex items-center gap-2"><button class="toolbar-button h-8" data-prev>←</button><span data-page></span><button class="toolbar-button h-8" data-next>→</button></div></div></div>`;
     const search = win.body.querySelector('[data-search]');
     let searchTimer;
     search.value = win.state.q;
     search.oninput = () => { clearTimeout(searchTimer); searchTimer = setTimeout(() => { win.state.q = search.value; win.state.page = 1; scheduleSaveOpenWindows(); loadReport(win); }, 300); };
+    if (report === 'product_sales') {
+      const summary = win.body.querySelector('[data-net-total]').closest('.grid');
+      summary.classList.remove('grid-cols-2');
+      summary.classList.add('shrink-0', 'overflow-x-auto', 'whitespace-nowrap');
+      summary.style.gridTemplateColumns = 'repeat(4, minmax(max-content, 1fr))';
+      summary.insertAdjacentHTML('beforeend', `
+        <div class="bg-blue-50 px-4 py-2 text-blue-800"><span class="text-xs">Cinius Shop Net Satış Adedi</span><strong class="ml-2" data-shop-quantity>—</strong></div>
+        <div class="bg-blue-50 px-4 py-2 text-blue-800"><span class="text-xs">Cinius Shop Net Satış Tutarı</span><strong class="ml-2" data-shop-total>—</strong></div>`);
+    }
+    if (statement) {
+      search.placeholder = 'Tarih, işlem veya açıklama ara…';
+      const summary = win.body.querySelector('[data-net-total]').closest('.grid');
+      summary.className = 'flex flex-wrap items-center gap-3 border-b border-slate-300 bg-blue-50 px-3 py-2 text-sm';
+      summary.innerHTML = 'Toplam borç <strong data-debit></strong> Toplam alacak <strong data-credit></strong> Bakiye <strong data-balance></strong><span class="text-xs text-slate-500">Arama, ekstre toplamlarını değiştirmez.</span>';
+    }
     win.body.querySelector('[data-refresh]').onclick = () => loadReport(win);
     initializeOutputButtons(win);
     win.body.querySelector('[data-per-page]').onchange = event => { win.state.perPage = Number(event.target.value); win.state.page = 1; scheduleSaveOpenWindows(); loadReport(win); };
@@ -1172,7 +1411,7 @@
 
   async function loadReport(win) {
     const grid = win.body.querySelector('[data-grid]');
-    grid.innerHTML = '<div class="p-8 text-center text-sm text-slate-500">İlişkili satışlar yükleniyor…</div>';
+    grid.innerHTML = '<div class="p-8 text-center text-sm text-slate-500">Hareketler yükleniyor…</div>';
     try {
       const s = win.state;
       const data = await api(`?action=report&report=${encodeURIComponent(s.report)}&id=${encodeURIComponent(s.id)}&page=${s.page}&per_page=${s.perPage}&q=${encodeURIComponent(s.q)}&sort=${encodeURIComponent(s.sort)}&dir=${s.dir}`);
@@ -1180,11 +1419,12 @@
       updateWindowTitle(win, `${data.title} (#${s.id})`);
       const moneyColumns = moneyColumnSet(data);
       const header = data.columns.map(column => `<th data-sort="${escapeHtml(column)}" class="sticky top-0 cursor-pointer whitespace-nowrap border-b border-r border-slate-300 bg-slate-200 px-3 py-2 ${moneyColumns.has(column) ? 'text-right' : 'text-left'} text-xs font-semibold text-slate-700 hover:bg-slate-300">${escapeHtml(column)}${data.sort === column ? (data.dir === 'asc' ? ' ↑' : ' ↓') : ''}</th>`).join('');
-      const rows = data.rows.map(row => `<tr data-id="${escapeHtml(row.ID)}" class="cursor-pointer border-b border-slate-200 hover:bg-blue-50">${data.columns.map(column => { const value=moneyColumns.has(column)?formatMoney(row[column],data.currency):String(row[column]??''); return `<td class="max-w-80 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${moneyColumns.has(column)?' text-right tabular-nums':''}" title="${escapeHtml(value)}">${escapeHtml(value)}</td>`; }).join('')}</tr>`).join('');
-      grid.innerHTML = `<table class="min-w-full border-collapse"><thead><tr>${header}</tr></thead><tbody>${rows || `<tr><td colspan="${data.columns.length}" class="p-10 text-center text-sm text-slate-500">Satış kaydı bulunamadı.</td></tr>`}</tbody>${reportTotalsFooter(data)}</table>`;
+      const rows = data.rows.map(row => `<tr data-id="${escapeHtml(row.ID)}" class="cursor-pointer border-b border-slate-200 hover:bg-blue-50">${data.columns.map(column => { const value=displayedCellValue(data, column, row[column]); return `<td class="max-w-80 truncate whitespace-nowrap border-r border-slate-100 px-3 py-2 text-xs${moneyColumns.has(column)?' text-right tabular-nums':''}" title="${escapeHtml(value)}">${escapeHtml(value)}</td>`; }).join('')}</tr>`).join('');
+      grid.innerHTML = `<table class="min-w-full border-collapse"><thead><tr>${header}</tr></thead><tbody>${rows || `<tr><td colspan="${data.columns.length}" class="p-10 text-center text-sm text-slate-500">Hareket bulunamadı.</td></tr>`}</tbody>${reportTotalsFooter(data)}</table>`;
       grid.querySelectorAll('th[data-sort]').forEach(th => th.onclick = () => { const name = th.dataset.sort; s.dir = s.sort === name && s.dir === 'asc' ? 'desc' : 'asc'; s.sort = name; s.page = 1; scheduleSaveOpenWindows(); loadReport(win); });
       grid.querySelectorAll('tr[data-id]').forEach((reportRow, rowIndex) => {
         const invoiceId = Number(data.rows[rowIndex]?.__faturaID || 0);
+        if (!invoiceId && s.report === 'cari_statement') return;
         if (invoiceId > 0) reportRow.title = 'Çift tıklayın: faturayı aç';
         reportRow.ondblclick = () => {
           if (invoiceId > 0) openInvoice(invoiceId);
@@ -1198,8 +1438,20 @@
       win.body.querySelector('[data-per-page]').value = String(data.per_page);
       win.body.querySelector('[data-prev]').disabled = data.page <= 1;
       win.body.querySelector('[data-next]').disabled = data.page >= data.pages;
+      if (s.report === 'cari_statement') {
+        const {debit, credit, balance} = data.summary;
+        win.body.querySelector('[data-debit]').textContent = ledgerMoney(debit, data.currency);
+        win.body.querySelector('[data-credit]').textContent = ledgerMoney(credit, data.currency);
+        win.body.querySelector('[data-balance]').textContent = ledgerMoney(balance, data.currency) + (balance > 0 ? ' (Borçlu)' : balance < 0 ? ' (Alacaklı)' : '');
+        return;
+      }
       win.body.querySelector('[data-net-quantity]').textContent = Number(data.summary.net_quantity || 0).toLocaleString('tr-TR');
-      win.body.querySelector('[data-net-total]').textContent = formatMoney(data.summary.net_total || 0, data.currency);
+      const product = s.report === 'product_sales';
+      win.body.querySelector('[data-net-total]').textContent = (product ? ledgerMoney : formatMoney)(data.summary.net_total || 0, data.currency);
+      if (product) {
+        win.body.querySelector('[data-shop-quantity]').textContent = Number(data.summary.shop_quantity).toLocaleString('tr-TR');
+        win.body.querySelector('[data-shop-total]').textContent = ledgerMoney(data.summary.shop_total, data.currency);
+      }
     } catch (error) { grid.innerHTML = `<div class="p-8 text-center text-sm text-red-700">${escapeHtml(error.message)}</div>`; }
   }
 
@@ -1370,7 +1622,16 @@
       if (table === 'asp_urun' && ['ureticiID', 'birimID', 'urunGrupID', 'CinYazarID'].includes(field.name)) {
         return `<div class="flex items-center gap-3 py-2" data-product-lookup data-target="${escapeHtml(target)}" data-label="${escapeHtml(label)}" data-field-name="${name}" data-nullable="${field.nullable ? 'true' : 'false'}" data-missing="${escapeHtml(field.missing_label || 'Bağlantı bulunamadı')}"><input type="hidden" name="${name}" value="${escapeHtml(raw)}"><span class="min-w-0 flex-1 break-words text-sm" data-lookup-label>${raw && Number(raw) !== 0 ? escapeHtml(`#${raw}`) : 'Seçilmedi'}</span><button type="button" class="shrink-0 text-sm text-blue-700 underline" data-edit-lookup aria-label="${name} seçimini düzenle">Düzenle</button></div>`;
       }
-      return `<div class="relation-control relative" data-relation data-target="${escapeHtml(target)}" data-label="${escapeHtml(label)}" data-missing="${escapeHtml(field.missing_label || 'Bağlantı bulunamadı')}"><input type="hidden" name="${name}" value="${escapeHtml(raw)}"><input class="form-input" data-relation-search value="${raw ? escapeHtml(`#${raw}`) : ''}" placeholder="İsim veya ID ara…" autocomplete="off"><div class="absolute z-20 mt-1 hidden max-h-52 w-full overflow-auto rounded border border-slate-300 bg-white shadow-xl" data-options></div></div>`;
+      const stored = value === null ? '' : raw;
+      const empty = field.nullable ? '' : '0';
+      return `<div class="relation-control relative" data-relation data-target="${escapeHtml(target)}" data-label="${escapeHtml(label)}" data-empty="${empty}">
+        <input type="hidden" name="${name}" value="${escapeHtml(stored === '' ? empty : stored)}">
+        <input class="form-input" style="padding-right:2.5rem" data-relation-search role="combobox" aria-label="${name}" aria-expanded="false" aria-autocomplete="list" placeholder="Seçilmedi" autocomplete="off">
+        <button type="button" data-lookup-toggle tabindex="-1" aria-label="${name} seçeneklerini göster" class="absolute right-0 top-0 flex h-full items-center justify-center text-slate-600" style="width:2.5rem">
+          <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 7 5 5 5-5"/></svg>
+        </button>
+        <div popover="manual" role="listbox" data-options class="rounded border border-slate-300 bg-white text-sm shadow-xl" style="position:fixed;inset:auto;margin:0;padding:0;overflow:auto"></div>
+      </div>`;
     }
     if (/longtext|text/i.test(field.type) || /varchar\(([3-9]\d\d|\d{4,})\)/i.test(field.type)) return `<textarea class="form-input min-h-24" name="${name}">${escapeHtml(raw)}</textarea>`;
     if (/datetime|timestamp/i.test(field.type)) { const formatted = String(raw).startsWith('0000-00-00') ? '' : String(raw).replace(' ', 'T').slice(0, 16); return `<input class="form-input" type="datetime-local" name="${name}" value="${escapeHtml(formatted)}">`; }
@@ -1499,21 +1760,153 @@
         if (hidden.value === initialValue) label.textContent = `#${initialValue} — ${error.message}`;
       }
     });
-    container.querySelectorAll('[data-relation]').forEach(async control => {
-      const visible = control.querySelector('[data-relation-search]'), hidden = control.querySelector('input[type="hidden"]'), options = control.querySelector('[data-options]');
-      const render = items => {
-        options.innerHTML = items.map(item => `<button type="button" data-value="${escapeHtml(item.ID)}" data-text="${escapeHtml(item.label ?? '')}" class="block w-full px-3 py-2 text-left text-sm hover:bg-blue-50"><b>#${escapeHtml(item.ID)}</b> ${escapeHtml(item.label ?? '')}</button>`).join('') || '<div class="p-3 text-sm text-slate-500">Sonuç yok.</div>';
-        options.classList.remove('hidden');
-        options.querySelectorAll('button').forEach(button => button.onclick = () => { hidden.value = button.dataset.value; visible.value = `#${button.dataset.value} — ${button.dataset.text}`; options.classList.add('hidden'); visible.dispatchEvent(new Event('change', {bubbles: true})); });
-      };
-      if (hidden.value && Number(hidden.value) > 0) {
-        try { const data = await api(`?action=lookup&table=${encodeURIComponent(control.dataset.target)}&label=${encodeURIComponent(control.dataset.label)}&id=${encodeURIComponent(hidden.value)}`); if (data.options[0]) visible.value = `#${data.options[0].ID} — ${data.options[0].label ?? ''}`; else { visible.value = `#${hidden.value} — ${control.dataset.missing}`; visible.classList.add('border-red-300', 'bg-red-50', 'text-red-700'); } } catch (_) {}
+    container.querySelectorAll('[data-relation]').forEach(initializeLookup);
+  }
+
+  let lookupSequence = 0;
+  function initializeLookup(control) {
+    const input = control.querySelector('[data-relation-search]');
+    const hidden = control.querySelector('input[type="hidden"]');
+    const toggle = control.querySelector('[data-lookup-toggle]');
+    const list = control.querySelector('[data-options]');
+    const url = '?action=lookup&table=' + encodeURIComponent(control.dataset.target) + '&label=' + encodeURIComponent(control.dataset.label);
+    list.id = 'lookup-' + (++lookupSequence);
+    input.setAttribute('aria-controls', list.id);
+    let display = '', editing = false, opened = false, request = 0, timer, active = -1;
+    const label = item => '#' + item.ID + ' — ' + (String(item.label ?? '').trim() || 'Adsız kayıt');
+
+    function restore() {
+      input.value = display;
+      input.title = display;
+      input.placeholder = 'Seçilmedi';
+      input.setCustomValidity('');
+      editing = false;
+    }
+
+    function close() {
+      clearTimeout(timer);
+      request++;
+      opened = false;
+      list.hidePopover();
+      input.setAttribute('aria-expanded', 'false');
+      input.removeAttribute('aria-activedescendant');
+      restore();
+    }
+
+    function choose(item) {
+      hidden.value = item ? String(item.ID) : control.dataset.empty;
+      display = item ? label(item) : '';
+      close();
+      hidden.dispatchEvent(new Event('input', {bubbles:true}));
+      hidden.dispatchEvent(new Event('change', {bubbles:true}));
+    }
+    control.addEventListener('lookup-select', event => choose(event.detail));
+
+    function position() {
+      const rect = input.getBoundingClientRect();
+      const below = window.innerHeight - rect.bottom;
+      const above = below < 215 && rect.top > below;
+      Object.assign(list.style, {
+        width:rect.width + 'px', left:rect.left + 'px',
+        top:above ? 'auto' : (rect.bottom + 3) + 'px',
+        bottom:above ? (window.innerHeight - rect.top + 3) + 'px' : 'auto',
+        maxHeight:Math.min(240, Math.max(60, (above ? rect.top : below) - 8)) + 'px'
+      });
+    }
+    function highlight(index) {
+      const items = list.querySelectorAll('[role=option]');
+      if (!items.length) return;
+      active = Math.max(0, Math.min(index, items.length - 1));
+      items.forEach((option,i) => option.classList.toggle('bg-blue-100', i === active));
+      input.setAttribute('aria-activedescendant', items[active].id);
+      items[active].scrollIntoView({block:'nearest'});
+    }
+    function show(items) {
+      list.replaceChildren();
+      const choices = [...items, null];
+      if (!items.length) list.textContent = 'Eşleşme yok.';
+      choices.forEach((item,i) => {
+        const option = document.createElement('button');
+        option.type = 'button';
+        option.tabIndex = -1;
+        option.id = list.id + '-' + i;
+        option.setAttribute('role','option');
+        const selected = item ? String(item.ID) === hidden.value : !Number(hidden.value);
+        option.setAttribute('aria-selected', String(selected));
+        option.className = 'block w-full px-3 py-2 text-left text-sm hover:bg-blue-50';
+        option.textContent = (selected ? '✓ ' : '') + (item ? label(item) : 'Seçimi temizle');
+        option.onclick = () => choose(item);
+        list.append(option);
+      });
+      list.scrollTop = 0;
+    }
+    function search(delay = 0) {
+      const version = ++request;
+      clearTimeout(timer);
+      active = -1;
+      input.removeAttribute('aria-activedescendant');
+      input.setAttribute('aria-expanded','true');
+      input.placeholder = 'İsim veya ID ara…';
+      list.textContent = 'Yükleniyor…';
+      position();
+      if (!opened) {
+        opened = true;
+        list.showPopover();
       }
-      let timer;
-      visible.oninput = () => { hidden.value = ''; clearTimeout(timer); timer = setTimeout(async () => { try { const data = await api(`?action=lookup&table=${encodeURIComponent(control.dataset.target)}&label=${encodeURIComponent(control.dataset.label)}&q=${encodeURIComponent(visible.value.replace(/^#/, ''))}`); render(data.options); } catch (error) { toast(error.message, 'error'); } }, 250); };
-      visible.onfocus = () => { if (visible.value === '') visible.dispatchEvent(new Event('input')); };
-      visible.onblur = () => setTimeout(() => options.classList.add('hidden'), 180);
-    });
+      const term = editing ? input.value.trim().replace(/^#/, '') : '';
+      timer = setTimeout(async () => {
+        try {
+          const data = await api(url + '&q=' + encodeURIComponent(term));
+          if (version === request) show(data.options);
+        } catch (error) {
+          if (version === request) list.textContent = error.message;
+        }
+      }, delay);
+    }
+
+    list.onmousedown = event => event.preventDefault();
+    toggle.onmousedown = event => event.preventDefault();
+    toggle.onclick = () => {
+      if (opened) close();
+      else if (document.activeElement === input) search();
+      else input.focus();
+    };
+    input.onfocus = () => { input.select(); search(); };
+    input.onclick = () => { if (!opened) search(); if (!editing) input.select(); };
+    input.oninput = () => {
+      editing = true;
+      input.setCustomValidity('Listeden bir kayıt seçin veya Esc ile geri dönün.');
+      search(220);
+    };
+    input.onblur = close;
+    input.onkeydown = event => {
+      if (event.key === 'Escape' && opened) {
+        event.preventDefault(); event.stopPropagation(); close();
+      } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+        event.preventDefault();
+        if (!opened) search();
+        else highlight(active + (event.key === 'ArrowDown' ? 1 : -1));
+      } else if (event.key === 'Enter' && opened) {
+        event.preventDefault();
+        if (active >= 0) list.querySelectorAll('[role=option]')[active]?.click();
+      }
+    };
+    control.closest('form')?.addEventListener('scroll', event => {
+      if (opened && event.target.contains(control)) close();
+    }, true);
+    const initial = hidden.value;
+    if (Number(initial) > 0) {
+      input.placeholder = 'Yükleniyor…';
+      api(url + '&id=' + encodeURIComponent(initial)).then(data => {
+        if (hidden.value !== initial) return;
+        display = data.options.length ? label(data.options[0]) : 'Eşleşme yok (#' + initial + ')';
+        if (!editing) { restore(); if (opened) input.select(); }
+      }).catch(() => {
+        if (hidden.value !== initial) return;
+        display = 'Yüklenemedi (#' + initial + ')';
+        if (!editing) restore();
+      });
+    }
   }
 
   async function openEditor(table, label, id, parentWin, restoreOptions = {}) {
@@ -2056,6 +2449,51 @@
     };
   }
 
+  function openBackup() {
+    const win = createWindow('admin-backup', 'Yedek Oluştur ve İndir', 530, 270);
+    if (win.body.querySelector('form')) return;
+    win.body.innerHTML = `<form class="flex h-full flex-col gap-3 overflow-auto p-4 text-sm">
+      <p>Muhasebe veritabanı, uygulama ayarları, kullanıcılar, Paraşüt bağlantısı ve kayıtlı fatura dosyaları ZIP’e eklenir.</p>
+      <label class="flex items-center gap-2"><input type="checkbox" name="webcin">WebCin veritabanını da ekle</label>
+      <p class="text-xs text-slate-600">ZIP şifresizdir ve giriş bilgileri içerir. Güvenli bir yerde saklayın.</p>
+      <div role="alert" class="text-red-700"></div>
+      <div class="mt-auto flex justify-end gap-2"><button type="button" class="toolbar-button">Vazgeç</button><button type="submit" class="toolbar-button">Yedek Oluştur ve İndir</button></div>
+    </form>`;
+    const form = win.body.querySelector('form');
+    const submit = form.querySelector('[type="submit"]');
+    const error = form.querySelector('[role="alert"]');
+    form.querySelector('[type="button"]').onclick = () => closeWindow(win);
+    form.onsubmit = async event => {
+      event.preventDefault();
+      if (submit.disabled) return;
+      error.textContent = '';
+      const webcin = form.elements.webcin.checked;
+      form.querySelectorAll('input,button').forEach(control => control.disabled = true);
+      submit.textContent = 'Yedek hazırlanıyor…';
+      try {
+        const response = await fetch('backup.php', {method:'POST', headers:{'Content-Type':'application/json','X-CSRF-Token':csrf}, body:JSON.stringify({webcin})});
+        if (!response.ok || !response.headers.get('content-type')?.includes('application/zip')) {
+          const data = await response.json().catch(() => ({}));
+          throw new Error(data.error || 'Yedek indirilemedi.');
+        }
+        const url = URL.createObjectURL(await response.blob());
+        const link = document.createElement('a');
+        link.href = url;
+        link.download = response.headers.get('content-disposition')?.match(/filename="([^"]+)"/)?.[1] || 'muhasebe-yedek.zip';
+        document.body.append(link); link.click(); link.remove();
+        setTimeout(() => URL.revokeObjectURL(url), 60000);
+        form.reset();
+        if (win.el.isConnected) closeWindow(win);
+        toast('Yedek hazır. İndirme başlatıldı.');
+      } catch (failure) { error.textContent = failure.message; }
+      finally {
+        form.querySelectorAll('input,button').forEach(control => control.disabled = false);
+        submit.textContent = 'Yedek Oluştur ve İndir';
+      }
+    };
+  }
+
+  document.querySelectorAll('[data-open-backup]').forEach(button => button.onclick = openBackup);
   document.querySelectorAll('[data-open-users]').forEach(button => button.onclick = openUsers);
   document.querySelectorAll('[data-open-parasut]').forEach(button => button.onclick = () => {
     ({settings:openParasutSettings, products:() => openParasutExport(null, true), export:() => openParasutExport(), invoices:openParasutInvoices})[button.dataset.openParasut]?.();
@@ -2067,6 +2505,7 @@
     if (permissions.has('parasut:settings')) openParasutSettings();
   }
 
+  document.querySelector('[data-open-new-invoice]')?.addEventListener('click', () => openNewInvoice(windows.get('table:faturabaslik')));
   document.querySelectorAll('[data-open-table]').forEach(button => button.onclick = () => openTable(button.dataset.openTable, button.dataset.label));
   document.querySelectorAll('[data-open-settings]').forEach(button => button.onclick = event => { event.stopPropagation(); if (button.dataset.openSettings === 'currency') openCurrencySettings(); document.querySelectorAll('.menu-panel').forEach(panel => panel.classList.remove('!visible','!opacity-100')); });
   document.querySelectorAll('[data-open-business-report]').forEach(button => button.onclick = event => { event.stopPropagation(); openBusinessReport(button.dataset.openBusinessReport, button.dataset.label); document.querySelectorAll('.menu-panel').forEach(panel => panel.classList.remove('!visible','!opacity-100')); });

@@ -92,9 +92,6 @@ $user = current_user();
                 <?php foreach (menu_catalog() as $group => $items):
                     $visible = array_filter($items, fn($item, $key) => can_access($key), ARRAY_FILTER_USE_BOTH);
                     if (!$visible) continue;
-                    if ($group === 'Fatura'): ?>
-                        <button type="button" data-open-table="faturabaslik" data-label="Faturalar" class="flex items-center px-3 text-sm hover:bg-slate-700">Fatura</button>
-                    <?php continue; endif;
                     $sections = [];
                     foreach ($visible as $key => $item) $sections[$item['subgroup'] ?? ''][$key] = $item;
                 ?>
@@ -109,6 +106,9 @@ $user = current_user();
                                 <?php endif; ?>
                                 <?php foreach ($entries as $key => $item): $tag = $item['attribute'] === 'href' ? 'a' : 'button'; ?>
                                     <<?= $tag ?> <?= $tag === 'button' ? 'type="button"' : '' ?> <?= h($item['attribute']) ?>="<?= h($item['value']) ?>" data-label="<?= h($item['label']) ?>" <?= isset($item['submission_total']) && $item['submission_total'] === 0 ? 'style="display:none"' : '' ?> class="block w-full whitespace-nowrap px-4 py-2 text-left text-sm hover:bg-blue-600"><?= h($item['label']) ?><?= !empty($item['unread']) ? ' (' . (int)$item['unread'] . ')' : '' ?></<?= $tag ?>>
+                                    <?php if ($key === 'table:faturabaslik'): ?>
+                                        <button type="button" data-open-new-invoice class="block w-full whitespace-nowrap px-4 py-2 text-left text-sm hover:bg-blue-600">Yeni Fatura</button>
+                                    <?php endif; ?>
                                 <?php endforeach; ?>
                                 <?php if ($section !== ''): ?></div></div><?php endif; ?>
                             <?php endforeach; ?>

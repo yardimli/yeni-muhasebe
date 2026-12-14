@@ -7,6 +7,7 @@ $relationships = require APP_ROOT . '/app/relationships.php';
 require APP_ROOT . '/app/report_service.php';
 require APP_ROOT . '/app/delete_service.php';
 require APP_ROOT . '/app/product_metrics.php';
+require APP_ROOT . '/app/cari_statement.php';
 require APP_ROOT . '/app/invoice_service.php';
 require APP_ROOT . '/app/invoice_pdf_service.php';
 require_auth();
@@ -127,7 +128,7 @@ try {
     if ($action === 'report') {
         $report = (string) ($_GET['report'] ?? '');
         require_permission('table:' . ($report === 'product_sales' ? 'asp_urun' : 'adresdefteri'));
-        if (!in_array($report, ['product_sales', 'author_sales'], true)) {
+        if (!in_array($report, ['product_sales', 'author_sales', 'cari_statement'], true)) {
             json_response(['error' => 'Unknown relationship report.'], 404);
         }
         $recordId = max(0, (int) ($_GET['id'] ?? 0));
@@ -141,18 +142,22 @@ try {
         $offset = ($page - 1) * $perPage;
         $direction = strtolower((string) ($_GET['dir'] ?? 'desc')) === 'asc' ? 'ASC' : 'DESC';
         $query = trim((string) ($_GET['q'] ?? ''));
+        if ($report === 'cari_statement') {
+            if (!can_view_cari_statement()) json_response(['error'=>'Cari ekstre için finansal işlem yetkileri gerekli.'],403);
+            json_response(cari_statement($recordId,$page,$perPage,(string)($_GET['sort'] ?? 'Tarih'),$direction,$query));
+        }
         $columnsForReport = ['ID','faturaNo','FaturaTarih','Musteri','urunAD','FaturaTuru','miktar','urunEder','urunIndirim','urunKDV','urunKDVsizToplam','SatirToplami'];
         $sort = (string) ($_GET['sort'] ?? 'FaturaTarih');
         if (!in_array($sort, $columnsForReport, true)) {
             $sort = 'FaturaTarih';
         }
         $relationCondition = $report === 'product_sales' ? 'fd.`urunID` = ?' : 'u.`CinYazarID` = ?';
-        $where = " WHERE $relationCondition AND fb.`FaturaTuru` IN (1, 2)
-            AND NOT (COALESCE(u.`CinYazarID`, 0) > 0 AND CAST(fb.`MusteriID` AS UNSIGNED) = u.`CinYazarID`)";
+        $authorCopy = 'NOT (' . business_report_author_copy_condition() . ')';
+        $where = " WHERE $relationCondition AND fb.`FaturaTuru` IN (1, 2)";
         $params = [$recordId];
         if ($query !== '') {
-            $where .= ' AND (fb.`faturaNo` LIKE ? OR fb.`AliciAd` LIKE ? OR fd.`urunAD` LIKE ? OR u.`kitapadi` LIKE ?)';
-            array_push($params, ...array_fill(0, 4, '%' . $query . '%'));
+            $where .= ' AND (fb.`faturaNo` LIKE ? OR fb.`AliciAd` LIKE ? OR a.`FirmaAd` LIKE ? OR fd.`urunAD` LIKE ? OR u.`kitapadi` LIKE ?)';
+            array_push($params, ...array_fill(0, 5, '%' . $query . '%'));
         }
         $from = ' FROM `faturadetay` fd
             LEFT JOIN `faturabaslik` fb ON fb.`ID` = fd.`faturaID`
@@ -176,7 +181,8 @@ try {
                 NULLIF(CONVERT(u.`kitapadi` USING utf8mb4), ''),
                 CONVERT(CONCAT('Silinmiş ürün (#', fd.`urunID`, ')') USING utf8mb4)
             ) AS `urunAD`,
-            CASE WHEN ft.`ID` IS NULL THEN CONVERT(CONCAT('Silinmiş tür (#', fb.`FaturaTuru`, ')') USING utf8mb4) ELSE CONVERT(ft.`FaturaTuru` USING utf8mb4) END AS `FaturaTuru`,
+            CASE WHEN $authorCopy THEN IF(fb.FaturaTuru=1,'Yazara Verilen','Yazardan İade')
+                WHEN ft.`ID` IS NULL THEN CONVERT(CONCAT('Silinmiş tür (#', fb.`FaturaTuru`, ')') USING utf8mb4) ELSE CONVERT(ft.`FaturaTuru` USING utf8mb4) END AS `FaturaTuru`,
             fd.`miktar`, fd.`urunEder`, fd.`urunIndirim`, fd.`urunKDV`, fd.`urunKDVsizToplam`,
             ROUND($lineTotal, 2) AS `SatirToplami`";
         $countStatement = db()->prepare('SELECT COUNT(*)' . $from . $where);
@@ -185,9 +191,16 @@ try {
         $sql = $select . $from . $where . ' ORDER BY ' . quoted_identifier($sort) . " $direction, fd.`ID` DESC LIMIT $perPage OFFSET $offset";
         $statement = db()->prepare($sql);
         $statement->execute($params);
-        $summaryStatement = db()->prepare("SELECT
-            COALESCE(SUM(CASE WHEN fb.`FaturaTuru` = 1 THEN fd.`miktar` WHEN fb.`FaturaTuru` = 2 THEN -fd.`miktar` ELSE 0 END), 0) net_quantity,
-            COALESCE(SUM(CASE WHEN fb.`FaturaTuru` = 1 THEN ROUND($lineTotal,2) WHEN fb.`FaturaTuru` = 2 THEN -ROUND($lineTotal,2) ELSE 0 END), 0) net_total" . $from . $where);
+        $netQuantity = "CASE WHEN $authorCopy THEN 0 WHEN fb.FaturaTuru=1 THEN fd.miktar ELSE -fd.miktar END";
+        $netTotal = "CASE WHEN $authorCopy THEN 0 WHEN fb.FaturaTuru=1 THEN ROUND($lineTotal,2) ELSE -ROUND($lineTotal,2) END";
+        $summarySql = "SELECT COALESCE(SUM($netQuantity),0) net_quantity, ROUND(COALESCE(SUM($netTotal),0),2) net_total";
+        if ($report === 'product_sales') {
+            // Match the linked cari, never free-text invoice recipients or other Cinius accounts.
+            $shop = "TRIM(a.FirmaAd) = 'Cinius Shop'";
+            $summarySql .= ", COALESCE(SUM(IF($shop, $netQuantity, 0)),0) shop_quantity,
+                ROUND(COALESCE(SUM(IF($shop, $netTotal, 0)),0),2) shop_total";
+        }
+        $summaryStatement = db()->prepare($summarySql . $from . $where);
         $summaryStatement->execute($params);
         $summary = $summaryStatement->fetch();
         $titleTable = $report === 'product_sales' ? 'asp_urun' : 'adresdefteri';
@@ -415,7 +428,9 @@ try {
                 'comment' => $column['Comment'],
                 'relation' => $config['relations'][$name] ?? null,
                 'missing_label' => $config['relation_missing'][$name] ?? null,
-                'value_labels' => $config['value_labels'][$name] ?? null,
+                'value_labels' => $table === 'faturabaslik' && $name === 'FaturaTuru'
+                    ? db()->query('SELECT ID,FaturaTuru FROM faturaturleri ORDER BY ID')->fetchAll(PDO::FETCH_KEY_PAIR)
+                    : ($config['value_labels'][$name] ?? null),
             ];
         }
         $editorActions = [];
@@ -429,6 +444,8 @@ try {
                 $target = $editorAction['target'];
                 $filter = $editorAction['filter'] ?? 'ID';
                 if (!isset($schema[$target]) || !isset(column_map($target)[$filter])) continue;
+            } elseif (($editorAction['report'] ?? '') === 'cari_statement') {
+                if (!can_view_cari_statement()) continue;
             } elseif (!in_array($editorAction['report'] ?? '', ['product_sales', 'author_sales'], true)) {
                 continue;
             }
@@ -458,12 +475,14 @@ try {
         $perPage = in_array($requestedPageSize, $allowedPageSizes, true) ? $requestedPageSize : 250;
         $offset = ($page - 1) * $perPage;
         $virtualColumns = $table === 'asp_urun' ? product_metric_columns() : [];
+        $showBalance = $table === 'adresdefteri' && can_view_cari_statement();
+        if ($showBalance) $virtualColumns = ['Bakiye'];
         $configuredList = $config['list'];
         if ($virtualColumns !== []) {
             $configuredList = [];
             foreach ($config['list'] as $configuredColumn) {
                 $configuredList[] = $configuredColumn;
-                if ($configuredColumn === ($config['virtual_list']['after'] ?? null)) array_push($configuredList, ...$virtualColumns);
+                if ($configuredColumn === ($showBalance ? 'Soyad' : ($config['virtual_list']['after'] ?? null))) array_push($configuredList, ...$virtualColumns);
             }
         }
         $listColumns = array_values(array_filter($configuredList, fn ($name) => isset($columns[$name]) || in_array($name, $virtualColumns, true)));
@@ -496,6 +515,8 @@ try {
                 if (!isset($schema[$target]) || !isset(column_map($target)[$filter])) {
                     continue;
                 }
+            } elseif (($rowAction['report'] ?? '') === 'cari_statement') {
+                if (!$showBalance) continue;
             } elseif (!in_array($rowAction['report'] ?? '', ['product_sales', 'author_sales'], true)) {
                 continue;
             }
@@ -516,6 +537,11 @@ try {
         $joinClauses = [];
         $joinedColumns = [];
         $relationAliases = [];
+        if ($table === 'faturabaslik') {
+            $joinClauses[] = 'LEFT JOIN adresdefteri AS invoice_cari ON invoice_cari.ID = CAST(base.MusteriID AS UNSIGNED)';
+            $cariName = "COALESCE(NULLIF(TRIM(invoice_cari.FirmaAd), ''), NULLIF(TRIM(CONCAT_WS(' ', invoice_cari.Ad, invoice_cari.Soyad)), ''))";
+            $selectExpressions[] = "$cariName AS __cari_name";
+        }
         foreach ($listColumns as $index => $name) {
             if (in_array($name, $virtualColumns, true)) continue;
             $baseColumn = '`base`.' . quoted_identifier($name);
@@ -581,7 +607,16 @@ try {
             $selectExpressions[] = $actionTitleExpression . ' AS ' . quoted_identifier('__title_' . $valueField);
         }
         $countFromSql = ' FROM ' . quoted_identifier($table) . ' AS `base` ' . implode(' ', $joinClauses);
-        if (in_array($sort, $virtualColumns, true)) $joinClauses[] = product_metrics_sort_join_sql();
+        $balanceFilter = '';
+        if ($showBalance) {
+            $balanceExpression = 'COALESCE(balances.net,0)';
+            $selectExpressions[] = "$balanceExpression AS Bakiye";
+            $joinClauses[] = 'LEFT JOIN (SELECT account_id,SUM(amount) net FROM (' . cari_movements_sql() .
+                ') movements GROUP BY account_id) balances ON balances.account_id=base.ID';
+            $balanceFilter = match ($_GET['balance'] ?? '') {
+                'debit'=>' > 0', 'credit'=>' < 0', 'zero'=>' = 0', default=>'',
+            };
+        } elseif (in_array($sort, $virtualColumns, true)) $joinClauses[] = product_metrics_sort_join_sql();
         $fromSql = ' FROM ' . quoted_identifier($table) . ' AS `base` ' . implode(' ', $joinClauses);
         $searchColumns = $config['search'] ?? array_values(array_filter($listColumns, function ($name) use ($columns) {
             return preg_match('/char|text/i', $columns[$name]['Type']);
@@ -590,6 +625,10 @@ try {
         $direction = strtolower((string) ($_GET['dir'] ?? 'desc')) === 'asc' ? 'ASC' : 'DESC';
         $query = trim((string) ($_GET['q'] ?? ''));
         $whereParts = [];
+        if ($balanceFilter !== '') {
+            $countFromSql = $fromSql;
+            $whereParts[] = $balanceExpression . $balanceFilter;
+        }
         $params = [];
         $filterColumn = (string) ($_GET['filter_column'] ?? '');
         $filterValue = $_GET['filter_value'] ?? null;
@@ -627,6 +666,10 @@ try {
                     $parts[] = '`base`.' . quoted_identifier($name) . ' LIKE ?';
                     $params[] = '%' . $term . '%';
                 }
+                if ($table === 'faturabaslik') {
+                    $parts[] = "$cariName LIKE ?";
+                    $params[] = '%' . $term . '%';
+                }
                 foreach ($relationAliases as [$alias, $labelColumn]) {
                     $parts[] = quoted_identifier($alias) . '.' . quoted_identifier($labelColumn) . ' LIKE ?';
                     $params[] = '%' . $term . '%';
@@ -638,9 +681,13 @@ try {
         $countStatement = db()->prepare('SELECT COUNT(*)' . $countFromSql . $where);
         $countStatement->execute($params);
         $total = (int) $countStatement->fetchColumn();
-        if (in_array($sort, $virtualColumns, true)) {
+        if ($showBalance && $sort === 'Bakiye') {
+            $sortExpression = $balanceExpression;
+        } elseif (in_array($sort, $virtualColumns, true)) {
             $metricAlias = product_metric_aliases()[$sort];
             $sortExpression = 'COALESCE(`product_metrics`.' . quoted_identifier($metricAlias) . ', 0)';
+        } elseif ($table === 'faturabaslik' && $sort === 'AliciAd') {
+            $sortExpression = "COALESCE(CONVERT($cariName USING utf8mb4), CONVERT(base.AliciAd USING utf8mb4))";
         } elseif (isset($relationAliases[$sort])) {
             [$sortAlias, $sortLabel] = $relationAliases[$sort];
             $sortExpression = quoted_identifier($sortAlias) . '.' . quoted_identifier($sortLabel);
@@ -667,7 +714,7 @@ try {
             'rows' => $rows,
             'columns' => $listColumns,
             'joined_columns' => $joinedColumns,
-            'money_columns' => array_values(array_intersect($listColumns, $config['money'] ?? [])),
+            'money_columns' => $showBalance ? ['Bakiye'] : array_values(array_intersect($listColumns, $config['money'] ?? [])),
             'currency' => setting_get('default_currency', 'TL'),
             'row_actions' => $rowActions,
             'title_column' => $titleColumn,
@@ -701,19 +748,33 @@ try {
         }
         $id = max(0, (int) ($_GET['id'] ?? 0));
         $query = trim((string) ($_GET['q'] ?? ''));
-        $sql = 'SELECT `ID`, ' . quoted_identifier($labelColumn) . ' AS label FROM ' . quoted_identifier($table);
+        $labelSql = quoted_identifier($labelColumn);
+        $recentFirst = false;
+        if ($table === 'adresdefteri' && $labelColumn === 'FirmaAd') {
+            $labelSql = "COALESCE(NULLIF(TRIM(FirmaAd),''), TRIM(CONCAT_WS(' ',Ad,Soyad)))";
+        } elseif (in_array($table, ['kasa','banka_kasa'], true) && strtolower($labelColumn) === 'aciklama' && can_access('table:' . $table)) {
+            [$date, $amount] = $table === 'kasa' ? ['islemTarihi','Miktar'] : ['tarih','para'];
+            $labelSql = "CONCAT_WS(' · ', DATE($date), CAST($amount AS DECIMAL(18,2)), NULLIF(TRIM($labelSql),''))";
+            $recentFirst = true;
+        }
+        $sql = "SELECT `ID`, $labelSql AS label FROM " . quoted_identifier($table);
+        $order = $recentFirst ? '`ID` DESC' : 'label, `ID`';
         $params = [];
         if ($id > 0) {
             $sql .= ' WHERE `ID` = ?';
             $params[] = $id;
         } elseif ($query !== '') {
-            $sql .= ' WHERE ' . quoted_identifier($labelColumn) . ' LIKE ? OR CAST(`ID` AS CHAR) = ?';
+            $sql .= " WHERE $labelSql LIKE ? OR `ID` = ?";
             $params[] = '%' . $query . '%';
-            $params[] = $query;
+            $params[] = ctype_digit($query) ? $query : null;
+            if (ctype_digit($query)) {
+                $order = '(`ID` = ?) DESC, ' . $order;
+                $params[] = $query;
+            }
         }
         $page = max(1, min(1000000, (int) ($_GET['page'] ?? 1)));
         $offset = ($page - 1) * 30;
-        $sql .= ' ORDER BY ' . quoted_identifier($labelColumn) . ', `ID` LIMIT 31 OFFSET ' . $offset;
+        $sql .= ' ORDER BY ' . $order . ' LIMIT 31 OFFSET ' . $offset;
         $statement = db()->prepare($sql);
         $statement->execute($params);
         $options = $statement->fetchAll();

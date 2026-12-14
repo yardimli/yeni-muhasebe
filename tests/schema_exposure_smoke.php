@@ -16,6 +16,10 @@ foreach (['asp_urun'=>'kurID','banka_kasa'=>'kurID','hesaplar'=>'kurID','kasa'=>
 if (($relationships['adresgruplari'] ?? null) !== []) throw new RuntimeException('Cari Grupları row menu is still enabled.');
 if (array_key_exists('adres_agac', $relationships)) throw new RuntimeException('Cari Ağacı relationship configuration still exists.');
 
+if (!in_array('netkitapSepetID', $schema['faturabaslik']['editor_hidden'] ?? [], true)) {
+    throw new RuntimeException('Netkitap basket ID is still editable.');
+}
+
 $cariHidden = $schema['adresdefteri']['editor_hidden'] ?? [];
 foreach (['Telefon1','Telefon2','Telefon3','GSMTel1','GSMTel2','Faks1','Faks2','kisaKod','oncekiFaturalardanIndirimAl','listearama','fuaraKatiliyor','caridenDus','Etkin','Kurumsal','Bakiye'] as $field) {
     if (!in_array($field, $cariHidden, true)) throw new RuntimeException("Cari legacy field is still editable: $field");

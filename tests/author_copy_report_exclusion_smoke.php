@@ -31,8 +31,9 @@ $excluded = (int) db()->query("SELECT COUNT(*) FROM faturadetay fd
 if ($excluded < 1) throw new RuntimeException('Test database has no author-copy rows to exercise the rule.');
 
 $api = file_get_contents(__DIR__ . '/../public/api.php');
-if (!str_contains($api, 'CinYazarID') || !str_contains($api, 'CAST(fb.`MusteriID` AS UNSIGNED)')) {
-    throw new RuntimeException('Relationship sales reports do not contain the author-copy exclusion.');
+if (!str_contains($api, 'Yazara Verilen') || !str_contains($api, 'Yazardan İade') ||
+    substr_count($api, 'WHEN $authorCopy THEN 0') !== 2) {
+    throw new RuntimeException('History must label author copies and exclude them from both sales totals.');
 }
 
 echo "Author-copy exclusion smoke test passed for 22 reports and $excluded excluded invoice rows.\n";

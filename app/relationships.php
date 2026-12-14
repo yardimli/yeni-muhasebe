@@ -8,6 +8,7 @@ declare(strict_types=1);
  */
 return [
     'adresdefteri' => [
+        ['label'=>'Cari Hesap Ekstresi','report'=>'cari_statement','value'=>'ID'],
         ['label'=>'Ürünler / Kitaplar','target'=>'asp_urun','filter'=>'CinYazarID','value'=>'ID'],
         ['label'=>'Yazar Satışları','report'=>'author_sales','value'=>'ID'],
         ['label'=>'Faturalar','target'=>'faturabaslik','filter'=>'MusteriID','value'=>'ID'],

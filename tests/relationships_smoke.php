@@ -30,7 +30,7 @@ foreach ($relationships as $source => $actions) {
             if (!in_array($filter, $targetColumns, true)) {
                 $errors[] = "$source action {$action['label']} filters missing field $target.$filter";
             }
-        } elseif (!in_array($action['report'] ?? '', ['product_sales', 'author_sales'], true)) {
+        } elseif (!in_array($action['report'] ?? '', ['product_sales', 'author_sales', 'cari_statement'], true)) {
             $errors[] = "$source action {$action['label']} has an unknown report";
         }
     }

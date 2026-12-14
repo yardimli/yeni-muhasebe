@@ -27,10 +27,18 @@ foreach (['faturabaslik'=>$draft['header'] + ['MusteriID'=>0,'FaturaNotlar'=>'']
 $pdo->exec("CREATE TABLE asp_urun (ID INTEGER, barkod1 TEXT, isbn TEXT); INSERT INTO asp_urun VALUES (7,'978123','')");
 $state = ['config'=>['company_id'=>'12']];
 $request = function (&$state, $method, $path, $query) use (&$document) {
+    if ($path === '/12/e_archives/1') return ['data'=>['type'=>'e_archives','id'=>'1','attributes'=>['status'=>'bounced']]];
     check($method === 'GET' && $path === '/12/sales_invoices/' . $document['data']['id'] && str_contains($query['include'], 'details.product'), 'Wrong detail request.');
     return $document;
 };
 $import = fn($allow=true)=>parasut_import_invoice($GLOBALS['state'], $GLOBALS['pdo'], $GLOBALS['document']['data']['id'], 'TL', $allow, $GLOBALS['request']);
+$viewDocument = parasut_invoice_document($state, '91', $request);
+$viewDocument['data']['relationships']['details']['data'][] = ['id'=>'5'];
+array_unshift($viewDocument['included'], ['type'=>'sales_invoice_details','id'=>'5','attributes'=>['description'=>'Service','quantity'=>'1.25','unit_price'=>'12.345']]);
+$view = parasut_invoice_view($viewDocument);
+check($view['header']['invoice_no'] === 'ABC20260001' && $view['customer']['name'] === 'Customer', 'Invoice header missing.');
+check($view['lines'][0]['product']['name'] === 'Book' && $view['lines'][1]['quantity'] === '1.25' && $view['lines'][1]['description'] === 'Service', 'Details must preserve source order and precision.');
+check((int)$pdo->query('SELECT COUNT(*) FROM faturabaslik')->fetchColumn() === 0, 'Viewing imported a record.');
 rejected(fn()=>$import(false));
 $result = $import();
 check($result['status'] === 'imported' && $result['created_customer'] && !$result['unlinked_products'], 'Invoice/customer/product import failed.');
@@ -40,10 +48,34 @@ check($import()['status'] === 'exists', 'Repeat import duplicated invoice.');
 unset($state['invoices']);
 check($import()['status'] === 'exists', 'Database replay protection failed.');
 $original = $document;
+foreach (['e_invoices'=>'successful','e_archives'=>'sent'] as $type=>$status) {
+    $partial = $original;
+    $partial['data']['relationships']['active_e_document']['data']['type'] = $type;
+    unset($partial['included'][0]);
+    $lookup = function (&$state, $method, $path) use ($type, $status) {
+        check($method === 'GET' && $path === "/12/$type/1", 'Expected active electronic document ID, not invoice ID.');
+        return ['data'=>['type'=>$type,'id'=>'1','attributes'=>['status'=>strtoupper($status)]]];
+    };
+    $resolved = parasut_resolve_document_status($state, $partial, $lookup);
+    check(parasut_import_draft($resolved, 'TL')['header']['Toplam'] === 120.0, 'Missing electronic status was not recovered.');
+    rejected(fn()=>parasut_resolve_document_status($GLOBALS['state'], $partial, fn()=>['data'=>['type'=>$type,'id'=>'999']]));
+    $empty = parasut_resolve_document_status($state, $partial, fn()=>['data'=>['type'=>$type,'id'=>'1','attributes'=>[]]]);
+    rejected(fn()=>parasut_import_draft($empty, 'TL'));
+}
+$document = $original;
+$document['included'][0]['attributes']['response_type'] = 'rejected';
+rejected($import);
+$document['included'][0]['attributes'] = ['status'=>'waiting'];
+rejected($import);
 foreach (['net_total'=>121, 'currency'=>'USD', 'total_vat_withholding'=>2] as $field=>$value) {
     $document = $original; $document['data']['attributes'][$field] = $value; rejected($import);
 }
 $document = $original; $document['data']['relationships']['active_e_document']['data']['type'] = 'e_archives'; rejected($import);
+$document['included'][0]['type'] = 'e_archives';
+$archive = parasut_invoice_view(parasut_invoice_document($state, '91', $request));
+check($archive['document_type'] === 'e_archives' && $archive['header']['invoice_no'] === 'ABC20260001'
+    && $archive['lines'][0]['product']['name'] === 'Book', 'Archive header or lines unavailable.');
+rejected($import);
 $document = $original; $document['included'][0]['attributes']['status'] = 'failed'; rejected($import);
 $document = $original; $document['included'][2]['attributes']['quantity'] = 1.5; rejected($import);
 $document = $original; $document['data']['attributes']['invoice_no'] = 'ABC20260002';
@@ -57,4 +89,56 @@ rejected($import);
 check((int)$pdo->query('SELECT COUNT(*) FROM faturabaslik')->fetchColumn() === 1, 'Failed detail left a header.');
 check((int)$pdo->query('SELECT COUNT(*) FROM adresdefteri')->fetchColumn() === 1, 'Failed import left a customer.');
 check((int)$pdo->query('SELECT COUNT(*) FROM faturadetay')->fetchColumn() === 1, 'Invalid import changed lines.');
+function storage_path(string $path): string { return $GLOBALS['notesDir'] . '/' . $path; }
+$notesDir = sys_get_temp_dir() . '/parasut-notes-' . bin2hex(random_bytes(8));
+$pdo->exec("DROP TRIGGER fail_detail; INSERT INTO adresdefteri (FirmaAd) VALUES ('Trendyol'),('Shop')");
+$document = $original;
+$document['data']['id'] = '93';
+$document['data']['attributes']['invoice_no'] = 'ARS20260001';
+$document['data']['attributes']['district'] = 'Karaköprü';
+$document['data']['attributes']['city'] = 'Şanlıurfa';
+$document['data']['relationships']['active_e_document']['data']['type'] = 'e_archives';
+$document['included'][0]['type'] = 'e_archives';
+$document['included'][0]['attributes'] = ['status'=>'reporting'];
+$document['included'][1]['attributes']['name'] = 'Ahmet Memik';
+$document['data']['relationships']['tags']['data'] = [];
+$page = parasut_invoice_list($state, $pdo, 1, 'e_archive_sent', 'TL', fn()=>['data'=>[$document['data']], 'included'=>$document['included']]);
+check($page['rows'][0]['importable'], 'Unmatched archive unavailable.');
+rejected(fn()=>$import(false));
+$first = $import();
+check($first['archive_status'] === 'reporting', 'Reporting archive lost its pending status.');
+check($first['created_customer'] && $first['archive_account'] === 'e-Arşiv Trendyol', 'Untagged fallback failed.');
+$saved = $pdo->query('SELECT * FROM faturabaslik WHERE ID=' . $first['local_id'])->fetch();
+$recipient = json_decode(explode("\n", $saved['FaturaNotlar'], 2)[1], true, 512, JSON_THROW_ON_ERROR);
+check($recipient['ad'] === 'Ahmet Memik' && $recipient['ilce'] === 'Karaköprü' && $recipient['vkn_tckn'] === '1234567890', 'Recipient not preserved.');
+check($import()['status'] === 'exists', 'Duplicate archive imported.');
+$document['data']['id'] = '94';
+$document['data']['attributes']['invoice_no'] = 'ARS20260002';
+$document['data']['relationships']['tags']['data'] = [['type'=>'tags','id'=>'6'], ['type'=>'tags','id'=>'7']];
+$document['included'][] = ['type'=>'tags','id'=>'6','attributes'=>['name'=>'Other']];
+$document['included'][] = ['type'=>'tags','id'=>'7','attributes'=>['name'=>'Shop']];
+rejected($import);
+rejected(fn()=>parasut_import_invoice($GLOBALS['state'], $pdo, '94', 'TL', true, $request, '8'));
+$second = parasut_import_invoice($state, $pdo, '94', 'TL', true, $request, '7');
+check($second['created_customer'] && $second['archive_account'] === 'e-Arşiv Shop', 'Selected archive tag was not used.');
+$document['data']['id'] = '95';
+$document['data']['attributes']['invoice_no'] = 'ARS20260003';
+$document['data']['attributes']['tax_number'] = '11111111111';
+$document['included'][1]['attributes']['name'] = 'Another buyer';
+$document['data']['relationships']['tags']['data'] = [['type'=>'tags','id'=>'7']];
+$document['data']['attributes']['billing_address'] = str_repeat("Uzun adres\n", 30);
+$document['included'][0]['attributes']['status'] = 'bounced';
+rejected($import);
+$document['included'][0]['attributes']['status'] = 'legalized';
+$third = $import(false);
+$file = storage_path('invoice-pdfs/' . $third['local_id'] . '.json');
+try {
+    $notes = json_decode(file_get_contents($file), true, 512, JSON_THROW_ON_ERROR)['saved_notes'];
+    check(json_decode(explode("\n", $notes, 2)[1], true)['adres'] === $document['data']['attributes']['billing_address'], 'Long note lost.');
+    check(!$third['created_customer'] && (int)$pdo->query("SELECT COUNT(DISTINCT MusteriID) FROM faturabaslik WHERE faturaNo IN ('ARS20260002','ARS20260003')")->fetchColumn() === 1, 'Different buyers did not share tag account.');
+    check(!$pdo->query("SELECT VergiNo FROM adresdefteri WHERE FirmaAd='e-Arşiv Shop'")->fetchColumn(), 'Recipient tax number leaked to tag account.');
+} finally {
+    if (is_file($file)) unlink($file);
+    rmdir(dirname($file)); rmdir($notesDir);
+}
 echo "Paraşüt invoice import, replay protection, validation and rollback checks passed.\n";

@@ -1,14 +1,15 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/parasut_pricing.php';
 
-function parasut_producers(PDO $pdo): array
+function parasut_producers(PDO $pdo, int $minimumCount = 1): array
 {
     return $pdo->query("SELECT COALESCE(p.ureticiID, 0) AS ID, MAX(u.uretici) AS name, COUNT(*) AS product_count
         FROM asp_urun p LEFT JOIN ureticiler u ON u.ID = p.ureticiID
-        GROUP BY COALESCE(p.ureticiID, 0) ORDER BY name, ID")->fetchAll(PDO::FETCH_ASSOC);
+        GROUP BY COALESCE(p.ureticiID, 0) HAVING COUNT(*) >= $minimumCount ORDER BY name, ID")->fetchAll(PDO::FETCH_ASSOC);
 }
 
-function parasut_products(PDO $pdo, mixed $ids, bool $excludeZero): PDOStatement
+function parasut_products(PDO $pdo, mixed $ids, bool $excludeZero, bool $newestFirst = false): PDOStatement
 {
     if (!is_array($ids) || !$ids || count($ids) > 10000) {
         throw new InvalidArgumentException('En az bir üretici seçin.');
@@ -25,13 +26,14 @@ function parasut_products(PDO $pdo, mixed $ids, bool $excludeZero): PDOStatement
         FROM asp_urun p
         LEFT JOIN urungruplari g ON g.ID = p.urunGrupID
         WHERE COALESCE(p.ureticiID, 0) IN ($placeholders)"
-        . ($excludeZero ? ' AND COALESCE(p.eder, 0) <> 0' : '') . ' ORDER BY p.ID');
+        . ($excludeZero ? ' AND COALESCE(p.eder, 0) <> 0' : '')
+        . ($newestFirst ? ' ORDER BY p.ID DESC' : ' ORDER BY p.ID ASC'));
     foreach ($ids as $index => $id) $statement->bindValue($index + 1, $id, PDO::PARAM_INT);
     $statement->execute();
     return $statement;
 }
 
-function parasut_product_values(array $product, string $currency, int $vat, string $unit): array
+function parasut_product_values(array $product, string $currency, int $vat, string $unit, float $discount = 0): array
 {
     if (trim((string)$product['kitapadi']) === '') {
         throw new InvalidArgumentException('Ürün adı boş: #' . $product['ID']);
@@ -40,7 +42,7 @@ function parasut_product_values(array $product, string $currency, int $vat, stri
         (string)$product['kitapadi'], (string)$product['ID'],
         trim((string)$product['barkod1']) !== '' ? (string)$product['barkod1'] : (string)$product['isbn'],
         $vat, 'E',
-        0, null, (float)($product['eder'] ?? 0), $currency,
+        0, null, parasut_sale_price((float)($product['eder'] ?? 0), $discount), $currency,
         (string)($product['category_name'] ?? ''), $unit,
         null, null, null, null,
     ];
@@ -49,15 +51,7 @@ function parasut_product_values(array $product, string $currency, int $vat, stri
 // Reuse the supplied workbook so headers, help text, styles and column order stay exact.
 function parasut_write_workbook(iterable $products, string $currency, string $destination, array $options = []): int
 {
-    $vat = $options['vat'] ?? 0;
-    $unit = $options['unit'] ?? 'Adet';
-    if (!is_int($vat) || !in_array($vat, [0, 1, 10, 20], true)) {
-        throw new InvalidArgumentException('KDV oranı 0, 1, 10 veya 20 olmalıdır.');
-    }
-    if (!is_string($unit) || trim($unit) === '' || mb_strlen($unit) > 100 || preg_match('/[\x00-\x1F]/', $unit)) {
-        throw new InvalidArgumentException('Geçerli bir birim girin (en fazla 100 karakter).');
-    }
-    $unit = trim($unit);
+    ['vat'=>$vat, 'unit'=>$unit, 'discount'=>$discount] = parasut_sync_options($options);
     $currency = $currency === 'TL' ? 'TRL' : $currency;
     if (!in_array($currency, ['TRL', 'USD', 'EUR', 'GBP'], true)) {
         throw new InvalidArgumentException('Paraşüt için desteklenmeyen para birimi.');
@@ -78,7 +72,7 @@ function parasut_write_workbook(iterable $products, string $currency, string $de
         }
         $count = 0;
         foreach ($products as $product) {
-            $values = parasut_product_values($product, $currency, $vat, $unit);
+            $values = parasut_product_values($product, $currency, $vat, $unit, $discount);
             $number = ++$count + 3;
             $row = $document->createElementNS($namespace, 'row');
             $row->setAttribute('r', (string)$number);

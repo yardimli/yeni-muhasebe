@@ -22,11 +22,11 @@ function menu_catalog(): array
         $menus[$config['group']]['table:' . $table] = $item($config['label'], 'data-open-table', $table);
     }
     $menus['Tanımlar']['settings:currency'] = $item('Para Birimi', 'data-open-settings', 'currency');
+    $menus['Faturalar']['parasut:invoices'] = $item('Paraşüt Faturalarını Aktar', 'data-open-parasut', 'invoices');
     $menus['Paraşüt'] = [
         'parasut:settings' => $item('Bağlantı / API Ayarları', 'data-open-parasut', 'settings') + ['admin'=>true],
         'parasut:products' => $item('Stok Kartlarını Aktar / Eşitle', 'data-open-parasut', 'products'),
         'parasut:export' => $item('Ürünleri Excel’e Aktar', 'data-open-parasut', 'export'),
-        'parasut:invoices' => $item('Faturaları Getir / Karşılaştır', 'data-open-parasut', 'invoices'),
     ];
     foreach (require APP_ROOT . '/app/business_reports.php' as $group => $reports) {
         foreach ($reports as $id => $label) $menus['Raporlar']['report:' . $id] = $item($label, 'data-open-business-report', $id) + ['subgroup' => $group];
@@ -37,13 +37,31 @@ function menu_catalog(): array
         $menus['Pencere']['window:' . $id] = $item($label, 'data-window-command', $id);
     }
     $menus['Pencere']['cleanup'] = $item('Veri Temizleme…', 'href', 'cleanup.php') + ['admin' => true];
-    $menus['Kullanıcılar']['users'] = $item('Kullanıcı Yönetimi', 'data-open-users') + ['admin' => true];
+    $menus['Admin'] = [
+        'users' => $item('Kullanıcı Yönetimi', 'data-open-users') + ['admin'=>true],
+        'backup' => $item('Yedek Oluştur ve İndir', 'data-open-backup') + ['admin'=>true],
+    ];
     return $menus;
 }
 
 function is_admin(?array $user = null): bool
 {
     return (($user ?? current_user())['role'] ?? '') === 'administrator';
+}
+
+function invoice_menu_permissions(array $permissions): array
+{
+    if (in_array('menu:Faturalar', $permissions, true)) return $permissions;
+    $local = in_array('table:faturabaslik', $permissions, true)
+        && array_intersect(['menu:Fatura', 'menu:Satış / Alış'], $permissions);
+    $remote = in_array('parasut:invoices', $permissions, true) && in_array('menu:Paraşüt', $permissions, true);
+    if (!$local && !$remote) return $permissions;
+    // Only carry over children whose original parent was enabled.
+    $permissions = array_diff($permissions, ['menu:Fatura', 'table:faturabaslik', 'parasut:invoices']);
+    $permissions[] = 'menu:Faturalar';
+    if ($local) $permissions[] = 'table:faturabaslik';
+    if ($remote) $permissions[] = 'parasut:invoices';
+    return array_values($permissions);
 }
 
 function can_access(string $permission, ?array $user = null): bool
@@ -53,13 +71,12 @@ function can_access(string $permission, ?array $user = null): bool
     if (is_admin($user)) return true;
     foreach (menu_catalog() as $group => $items) {
         if (!isset($items[$permission])) continue;
-        // Preserve existing invoice grants after regrouping the navigation.
-        $menuAllowed = in_array('menu:' . $group, $user['permissions'] ?? [], true)
-            || (in_array($permission, ['table:faturabaslik', 'table:faturaturleri'], true)
-                && in_array('menu:Satış / Alış', $user['permissions'] ?? [], true));
+        $grants = invoice_menu_permissions($user['permissions'] ?? []);
+        $menuAllowed = in_array('menu:' . $group, $grants, true)
+            || ($permission === 'table:faturaturleri' && in_array('menu:Satış / Alış', $grants, true));
         return empty($items[$permission]['admin'])
             && $menuAllowed
-            && in_array($permission, $user['permissions'] ?? [], true);
+            && in_array($permission, $grants, true);
     }
     return false;
 }
@@ -90,6 +107,7 @@ function protected_user(array $user): bool
 
 function public_user(array $user): array
 {
+    $user['permissions'] = invoice_menu_permissions($user['permissions'] ?? []);
     return array_intersect_key($user, array_flip(['id', 'username', 'role', 'permissions'])) + ['permissions'=>[], 'protected'=>protected_user($user)];
 }
 
@@ -130,6 +148,9 @@ function save_managed_user(array $input, string $path): array
         $user['username'] = $username;
         $user['role'] = $role;
         $user['permissions'] = array_values(array_intersect($allowed, $permissions));
+        if (!in_array('menu:Faturalar', $user['permissions'], true)) {
+            $user['permissions'] = array_values(array_diff($user['permissions'], ['table:faturabaslik', 'parasut:invoices']));
+        }
         if ($password !== '') $user['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
         if ($index === null) $document['users'][] = $user;
         else $document['users'][$index] = $user;

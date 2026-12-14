@@ -51,6 +51,11 @@ $product = ['ID'=>7, 'kitapadi'=>'Kitap', 'barkod1'=>'000123', 'isbn'=>'9781', '
 $payload = parasut_product_payload($product, ['vat'=>20, 'unit'=>'Adet'], 'TL')['data']['attributes'];
 check($payload['list_price'] === 100.0 && $payload['buying_price'] === 0 && $payload['barcode'] === '000123', 'Price/VAT/barcode mapping failed.');
 check(!isset($payload['stock_count'], $payload['initial_stock_count']) && !array_key_exists('inventory_tracking', $payload), 'Stock fields must not be written.');
+foreach ([[199, 50, 0, 100], [199, 12.5, 0, 174], [121, 10, 20, 91], [99.49, 0, 0, 99]] as [$price,$discount,$vat,$expected]) {
+    $attrs = parasut_product_payload(array_replace($product, ['eder'=>$price]), compact('discount','vat'), 'TL')['data']['attributes'];
+    check($attrs['list_price'] === (float)$expected && !isset($attrs['discount']), 'Discount or whole-price rounding failed.');
+}
+foreach ([-1, 101, 1.234] as $invalid) rejects(fn()=>parasut_sync_options(['discount'=>$invalid]), 'Invalid discount accepted.');
 $remoteCalls = [];
 $request = function (&$state, $method, $path, $query = [], $body = null) use (&$remoteCalls): array {
     $remoteCalls[] = compact('method','path','query','body');

@@ -14,10 +14,43 @@ function parasut_import_date(mixed $value): string
     return $value . ' 00:00:00';
 }
 
-function parasut_import_draft(array $document, string $currency): array
+const PARASUT_ARCHIVE_IMPORT_STATUSES = ['sent', 'printed', 'legalized', 'reporting'];
+
+function parasut_document_status(array $attributes): string
+{
+    return strtolower(trim((string)($attributes['status'] ?? '')));
+}
+
+function parasut_resolve_document_status(array &$state, array $document, ?callable $request): array
+{
+    $invoice = $document['data'];
+    if (!parasut_importable_type($invoice)) return $document;
+    $ref = $invoice['relationships']['active_e_document']['data'];
+    $type = $ref['type'];
+    $id = (string)($ref['id'] ?? '');
+    if (!preg_match('/^[0-9]+$/D', $id)) throw new InvalidArgumentException('Paraşüt e-belge numarasını döndürmedi.');
+    $attrs = [];
+    foreach ($document['included'] ?? [] as $item) {
+        if ($item['type'] === $type && (string)$item['id'] === $id) $attrs = $item['attributes'] ?? [];
+    }
+    $known = $type === 'e_archives' ? [...PARASUT_ARCHIVE_IMPORT_STATUSES, 'bounced'] : ['successful','waiting','failed'];
+    if (in_array(parasut_document_status($attrs), $known, true)) return $document;
+    $request ??= 'parasut_request';
+    $company = parasut_company($state);
+    $response = $request($state, 'GET', "/$company/$type/$id", []);
+    $item = $response['data'] ?? [];
+    if (($item['type'] ?? '') !== $type || (string)($item['id'] ?? '') !== $id) {
+        throw new InvalidArgumentException('Paraşüt farklı bir e-belge döndürdü. Fatura aktarılmadı.');
+    }
+    $item['attributes'] = array_replace($attrs, $item['attributes'] ?? []);
+    $document['included'][] = $item;
+    return $document;
+}
+
+function parasut_import_draft(array $document, string $currency, ?string $tagId = null): array
 {
     $invoice = $document['data'] ?? [];
-    if (!parasut_is_einvoice($invoice)) throw new InvalidArgumentException('Yalnızca kesilmiş e-Fatura içe aktarılabilir. e-Arşiv aktarılmaz.');
+    if (!parasut_importable_type($invoice)) throw new InvalidArgumentException('Yalnızca e-Fatura veya e-Arşiv aktarılabilir.');
     $a = $invoice['attributes'];
     if (($a['currency'] ?? '') !== ($currency === 'TL' ? 'TRL' : $currency)) throw new InvalidArgumentException('Fatura dövizi uygulama dövizinden farklı.');
     $number = trim((string)($a['invoice_no'] ?? ''));
@@ -28,14 +61,36 @@ function parasut_import_draft(array $document, string $currency): array
     $included = [];
     foreach ($document['included'] ?? [] as $item) $included[$item['type'] . ':' . $item['id']] = $item;
     $e = $invoice['relationships']['active_e_document']['data'];
-    $electronic = $included['e_invoices:' . $e['id']]['attributes'] ?? [];
-    if (($electronic['status'] ?? '') !== 'successful' || ($electronic['direction'] ?? 'outbound') !== 'outbound'
-        || ($electronic['response_type'] ?? '') === 'rejected') throw new InvalidArgumentException('e-Fatura başarıyla kesilmemiş veya reddedilmiş: ' . $number);
+    $electronic = $included[$e['type'] . ':' . $e['id']]['attributes'] ?? [];
+    $archive = $e['type'] === 'e_archives';
+    $status = parasut_document_status($electronic);
+    if ($status === '') throw new InvalidArgumentException('Paraşüt e-belge durumunu döndürmedi. Fatura doğrulanamadı.');
+    if ($archive) {
+        if (!in_array($status, PARASUT_ARCHIVE_IMPORT_STATUSES, true)) throw new InvalidArgumentException('Paraşüt e-Arşiv durumu aktarıma uygun değil: ' . $status);
+        $tags = parasut_invoice_tags($invoice, parasut_tag_names($document));
+        if (!$tags) {
+            if ($tagId !== null && $tagId !== '') throw new InvalidArgumentException('Etiket değişti. Listeyi yenileyin.');
+            $tag = 'Trendyol';
+        } else {
+            $tagId ??= count($tags) === 1 ? $tags[0]['id'] : null;
+            $tag = array_column($tags, 'name', 'id')[$tagId ?? ''] ?? '';
+            if ($tag === '') throw new InvalidArgumentException('Geçerli bir cari etiketi seçin veya listeyi yenileyin.');
+        }
+        $account = 'e-Arşiv ' . $tag;
+        if (mb_strlen($account) > 145) throw new InvalidArgumentException('Etiket cari adı için çok uzun.');
+    } else {
+        if (strtolower(trim($electronic['response_type'] ?? '')) === 'rejected') throw new InvalidArgumentException('e-Fatura alıcı tarafından reddedilmiş.');
+        if (strtolower(trim($electronic['direction'] ?? 'outbound')) !== 'outbound') throw new InvalidArgumentException('Giden e-Fatura bekleniyor. Yön: ' . $electronic['direction']);
+        if ($status !== 'successful') throw new InvalidArgumentException('Paraşüt e-Fatura durumu aktarıma uygun değil: ' . $status);
+    }
     $contactId = $invoice['relationships']['contact']['data']['id'] ?? '';
     $contact = $included['contacts:' . $contactId]['attributes'] ?? [];
     $name = trim((string)($contact['name'] ?? ''));
     if ($name === '') throw new InvalidArgumentException('Faturanın müşteri bilgileri eksik.');
-    $tax = preg_replace('/\D/', '', (string)($a['tax_number'] ?? $contact['tax_number'] ?? ''));
+    $tax = preg_replace('/\D/', '', (string)(trim((string)($a['tax_number'] ?? '')) ?: ($contact['tax_number'] ?? '')));
+    foreach (['billing_address'=>'address','tax_office'=>'tax_office','district'=>'district','city'=>'city'] as $field=>$fallback) {
+        if (trim((string)($a[$field] ?? '')) === '') $a[$field] = $contact[$fallback] ?? '';
+    }
     $lines = [];
     foreach ($invoice['relationships']['details']['data'] ?? [] as $reference) {
         $detail = $included['sales_invoice_details:' . $reference['id']] ?? null;
@@ -82,6 +137,12 @@ function parasut_import_draft(array $document, string $currency): array
         'AliciSehir'=>mb_substr((string)($a['city'] ?? $contact['city'] ?? ''), 0, 145),
         'AliciIlce'=>mb_substr((string)($a['district'] ?? $contact['district'] ?? ''), 0, 145),
         'UrunSayisi'=>$calculated['totals']['UrunSayisi']] + $totals;
+    if ($archive) {
+        $recipient = ['ad'=>$name, 'adres'=>$a['billing_address'], 'ilce'=>$a['district'], 'il'=>$a['city'],
+            'vergi_dairesi'=>$a['tax_office'], 'vkn_tckn'=>$tax];
+        return ['header'=>$header, 'lines'=>$calculated['lines'], 'customer'=>['FirmaAd'=>$account],
+            'recipient'=>$recipient, 'archive_status'=>$status];
+    }
     return ['header'=>$header, 'lines'=>$calculated['lines'], 'customer'=>['FirmaAd'=>mb_substr($name, 0, 145), 'VergiNo'=>$tax,
         'VergiD'=>mb_substr($header['AliciVergiD'], 0, 45), 'Adres'=>$header['AliciAdres'], 'eposta'=>mb_substr((string)($contact['email'] ?? ''), 0, 245)]];
 }
@@ -95,24 +156,25 @@ function parasut_import_insert(PDO $pdo, string $table, array $row): int
     return (int)$pdo->lastInsertId();
 }
 
-function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $currency, bool $allowCreateCustomer, ?callable $request = null): array
+function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $currency, bool $allowCreateCustomer, ?callable $request = null, ?string $tagId = null): array
 {
-    $request ??= 'parasut_request';
-    if (!preg_match('/^[0-9]+$/D', $id)) throw new InvalidArgumentException('Geçersiz fatura ID.');
+    $document = parasut_invoice_document($state, $id, $request);
+    $document = parasut_resolve_document_status($state, $document, $request);
     $company = parasut_company($state);
-    $document = $request($state, 'GET', "/$company/sales_invoices/$id", ['include'=>'contact,details,details.product,active_e_document']);
-    if ((string)($document['data']['id'] ?? '') !== $id) throw new RuntimeException('Beklenmeyen fatura yanıtı.');
-    $draft = parasut_import_draft($document, $currency);
+    $draft = parasut_import_draft($document, $currency, $tagId);
+    $archive = isset($draft['recipient']);
     $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
     if ($driver === 'mysql') {
         $engines = $pdo->query("SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('adresdefteri','faturabaslik','faturadetay')")->fetchAll(PDO::FETCH_KEY_PAIR);
         foreach (['adresdefteri','faturabaslik','faturadetay'] as $table) if (strtoupper($engines[$table] ?? '') !== 'INNODB') throw new InvalidArgumentException('Güvenli fatura aktarımı için ' . $table . ' tablosu InnoDB olmalıdır. Veri Temizleme ekranındaki tablo motoru adımını kullanın.');
     } elseif ($driver !== 'sqlite') throw new RuntimeException('Desteklenmeyen veritabanı.');
-    $marker = 'Parasut e-Fatura ' . $company . '/' . $id;
+    $marker = ($archive ? 'Parasut e-Arsiv ' : 'Parasut e-Fatura ') . $company . '/' . $id;
+    $notes = $archive ? $marker . "\n" . json_encode($draft['recipient'], JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES | JSON_THROW_ON_ERROR) : $marker;
+    $metadata = null;
     $pdo->beginTransaction();
     try {
-        $find = $pdo->prepare("SELECT ID FROM faturabaslik WHERE UPPER(REPLACE(TRIM(faturaNo),' ',''))=? OR FaturaNotlar=?" . ($driver === 'mysql' ? ' FOR UPDATE' : ''));
-        $find->execute([preg_replace('/\s+/u', '', mb_strtoupper($draft['header']['faturaNo'])), $marker]);
+        $find = $pdo->prepare("SELECT ID FROM faturabaslik WHERE UPPER(REPLACE(TRIM(faturaNo),' ',''))=? OR FaturaNotlar LIKE ?" . ($driver === 'mysql' ? ' FOR UPDATE' : ''));
+        $find->execute([preg_replace('/\s+/u', '', mb_strtoupper($draft['header']['faturaNo'])), $archive ? $marker . "\n%" : $marker]);
         $existing = $find->fetchAll(PDO::FETCH_COLUMN);
         if ($existing) { $pdo->rollBack(); return ['status'=>'exists', 'local_id'=>(int)$existing[0], 'remote_id'=>$id]; }
         $mapped = $state['invoices'][$company][$id] ?? null;
@@ -122,16 +184,16 @@ function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $cur
         }
         $matches = [];
         foreach ($pdo->query('SELECT ID, FirmaAd, VergiNo FROM adresdefteri') as $customer) {
-            $same = $draft['customer']['VergiNo'] !== ''
+            $same = !$archive && $draft['customer']['VergiNo'] !== ''
                 ? preg_replace('/\D/', '', (string)$customer['VergiNo']) === $draft['customer']['VergiNo']
                 : mb_strtoupper(trim((string)$customer['FirmaAd'])) === mb_strtoupper($draft['customer']['FirmaAd']);
             if ($same) $matches[] = (int)$customer['ID'];
         }
-        if (count($matches) > 1) throw new InvalidArgumentException('Birden fazla cari eşleşti; vergi numarasını kontrol edin.');
+        if (count($matches) > 1) throw new InvalidArgumentException($archive ? 'Aynı isimde birden fazla cari var: ' . $draft['customer']['FirmaAd'] : 'Birden fazla cari eşleşti; vergi numarasını kontrol edin.');
         $createdCustomer = false;
         if (!$matches) {
             if (!$allowCreateCustomer) throw new InvalidArgumentException('Cari bulunamadı. Yeni cari için Cari Kartlar yetkisi gereklidir.');
-            if (!preg_match('/^\d{10,11}$/D', $draft['customer']['VergiNo'])) throw new InvalidArgumentException('Yeni cari için 10/11 haneli vergi no gerekli. Önce cari kartını oluşturun.');
+            if (!$archive && !preg_match('/^\d{10,11}$/D', $draft['customer']['VergiNo'])) throw new InvalidArgumentException('Yeni cari için 10/11 haneli vergi no gerekli. Önce cari kartını oluşturun.');
             $customerId = parasut_import_insert($pdo, 'adresdefteri', $draft['customer']); $createdCustomer = true;
         } else $customerId = $matches[0];
         $productIndex = parasut_code_index($pdo->query('SELECT ID, barkod1, isbn FROM asp_urun'));
@@ -141,10 +203,29 @@ function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $cur
             if (count($ids) === 1) $line['urunID'] = (int)$ids[0]; else $unlinked++;
         }
         unset($line);
-        $invoiceId = parasut_import_insert($pdo, 'faturabaslik', $draft['header'] + ['MusteriID'=>$customerId, 'FaturaNotlar'=>$marker]);
+        $invoiceId = parasut_import_insert($pdo, 'faturabaslik', $draft['header'] + ['MusteriID'=>$customerId, 'FaturaNotlar'=>mb_substr($notes, 0, 255)]);
         foreach ($draft['lines'] as $line) parasut_import_insert($pdo, 'faturadetay', $line + ['faturaID'=>$invoiceId, 'musteriID'=>$customerId]);
+        if (mb_strlen($notes) > 255) {
+            require_once __DIR__ . '/invoice_pdf_service.php';
+            $path = invoice_pdf_dir() . '/' . $invoiceId . '.json';
+            $file = fopen($path, 'xb');
+            if (!$file) throw new RuntimeException('Fatura açıklaması kaydedilemedi.');
+            $metadata = $path;
+            try {
+                $json = json_encode(['saved_notes'=>$notes], JSON_THROW_ON_ERROR);
+                if (fwrite($file, $json) !== strlen($json) || !fflush($file)) throw new RuntimeException('Fatura açıklaması kaydedilemedi.');
+            } finally { fclose($file); }
+        }
         $pdo->commit();
-    } catch (Throwable $error) { if ($pdo->inTransaction()) $pdo->rollBack(); throw $error; }
+    } catch (Throwable $error) {
+        if ($pdo->inTransaction()) {
+            $pdo->rollBack();
+            if ($metadata !== null) unlink($metadata);
+        }
+        throw $error;
+    }
     $state['invoices'][$company][$id] = $invoiceId;
-    return ['status'=>'imported', 'local_id'=>$invoiceId, 'remote_id'=>$id, 'created_customer'=>$createdCustomer, 'unlinked_products'=>$unlinked];
+    return ['status'=>'imported', 'local_id'=>$invoiceId, 'remote_id'=>$id, 'created_customer'=>$createdCustomer,
+        'archive_status'=>$draft['archive_status'] ?? null,
+        'archive_account'=>$archive ? $draft['customer']['FirmaAd'] : null, 'unlinked_products'=>$unlinked];
 }
