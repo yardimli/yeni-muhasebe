@@ -50,6 +50,10 @@ foreach ($schema as $table => $config) {
     $groups[$config['group']][$table] = $config;
 }
 $user = current_user();
+if ($user) {
+    require __DIR__ . '/../app/version.php';
+    $version = desktop_version();
+}
 ?>
 <!doctype html>
 <html lang="tr">
@@ -116,7 +120,8 @@ $user = current_user();
                     </div>
                 <?php endforeach; ?>
             </nav>
-            <div class="ml-auto flex items-center gap-4 px-3 text-xs">
+            <div class="ml-auto flex items-center gap-2 whitespace-nowrap px-3 text-xs">
+                <span id="desktop-version" class="text-slate-300" data-build="<?= h($version['id']) ?>" title="Uygulama sürümü"><?= h($version['label']) ?></span>
                 <span><?= h($user['username']) ?></span>
                 <span id="desktop-clock" class="tabular-nums text-slate-300"></span>
                 <form method="post"><input type="hidden" name="_token" value="<?= h(csrf_token()) ?>"><input type="hidden" name="action" value="logout"><button class="rounded bg-red-700 px-2 py-1 hover:bg-red-600">Çıkış</button></form>
@@ -131,6 +136,14 @@ $user = current_user();
         <footer id="taskbar" class="z-[9000] flex h-10 shrink-0 items-center gap-1 overflow-x-auto border-t border-slate-600 bg-slate-900 px-2 text-white"></footer>
     </div>
     <div id="toast-region" class="fixed bottom-14 right-4 z-[20000] flex w-80 flex-col gap-2"></div>
+    <dialog id="desktop-update" aria-labelledby="update-title" class="rounded-lg p-6 shadow-lg" style="margin:auto;width:min(26rem,94vw)">
+        <h2 id="update-title" class="text-lg font-semibold text-slate-800">Yeni sürüm hazır</h2>
+        <p class="my-4 text-sm text-slate-700" data-update-message></p>
+        <div class="flex flex-wrap justify-end gap-2">
+            <button type="button" class="toolbar-button" data-finish-work>İşimi tamamla</button>
+            <button type="button" class="toolbar-button bg-blue-600 text-white hover:bg-blue-700" data-reload>Şimdi yenile</button>
+        </div>
+    </dialog>
     <script id="access-permissions" type="application/json"><?= json_encode(array_values(array_filter(array_merge(...array_values(array_map('array_keys', menu_catalog()))), 'can_access')), JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT) ?></script>
     <script src="<?= h(app_asset_url('app.js')) ?>" defer></script>
     <?php if (isset($_SESSION['parasut_notice'])): ?>

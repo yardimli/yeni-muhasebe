@@ -1,5 +1,6 @@
 <?php
 declare(strict_types=1);
+require_once __DIR__ . '/database_text.php';
 
 function parasut_import_number(mixed $value, string $label): float
 {
@@ -147,16 +148,77 @@ function parasut_import_draft(array $document, string $currency, ?string $tagId 
         'VergiD'=>mb_substr($header['AliciVergiD'], 0, 45), 'Adres'=>$header['AliciAdres'], 'eposta'=>mb_substr((string)($contact['email'] ?? ''), 0, 245)]];
 }
 
-function parasut_import_insert(PDO $pdo, string $table, array $row): int
+function parasut_import_legacy_text(string $text, string $field): string
+{
+    $plain = database_plain_punctuation($text);
+    $encoded = mb_convert_encoding($plain, 'ISO-8859-9', 'UTF-8');
+    if (mb_convert_encoding($encoded, 'UTF-8', 'ISO-8859-9') !== $plain) {
+        throw new InvalidArgumentException("Yerel $field alanı bazı karakterleri desteklemiyor. Fatura aktarılmadı.");
+    }
+    return $plain;
+}
+
+function parasut_import_insert(PDO $pdo, string $table, array $row, array $legacy = []): int
 {
     if (!in_array($table, ['adresdefteri', 'faturabaslik', 'faturadetay'], true)) throw new LogicException('Unknown import table.');
+    foreach ($row as $name=>$value) {
+        if (is_string($value) && isset($legacy[$table][$name])) {
+            $row[$name] = parasut_import_legacy_text($value, "$table.$name");
+        }
+    }
     $columns = implode(',', array_map(fn($name)=>'`' . $name . '`', array_keys($row)));
     $query = $pdo->prepare("INSERT INTO `$table` ($columns) VALUES (" . implode(',', array_fill(0, count($row), '?')) . ')');
     $query->execute(array_values($row));
     return (int)$pdo->lastInsertId();
 }
 
-function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $currency, bool $allowCreateCustomer, ?callable $request = null, ?string $tagId = null): array
+// Older imports only recorded their completion time in the audit log.
+function parasut_import_history(array &$state, string $company): void
+{
+    if (!empty($state['import_history_loaded'][$company]) || empty($state['invoices'][$company])) return;
+    $path = storage_path('audit.log');
+    if (!is_readable($path) || !($file = fopen($path, 'rb'))) return;
+    try {
+        while (($line = fgets($file)) !== false) {
+            if (!str_contains($line, 'parasut_invoice_import')) continue;
+            $event = json_decode($line, true);
+            $remote = $event['details']['remote_id'] ?? '';
+            $local = (int)($event['record_id'] ?? 0);
+            if (($event['action'] ?? '') !== 'parasut_invoice_import' || ($event['details']['status'] ?? '') !== 'imported'
+                || !$local || (int)($state['invoices'][$company][$remote] ?? 0) !== $local) continue;
+            $time = strtotime((string)($event['time'] ?? ''));
+            if ($time) $state['invoice_import_times'][$company][$local] = max($time, $state['invoice_import_times'][$company][$local] ?? 0);
+        }
+        if (feof($file)) $state['import_history_loaded'][$company] = true;
+    } finally { fclose($file); }
+}
+
+function parasut_customer_choices(PDO $pdo, array &$state, string $company, array $matches): array
+{
+    parasut_import_history($state, $company);
+    $params = implode(',', array_fill(0, count($matches), '?'));
+    $query = $pdo->prepare("SELECT ID, MusteriID, FaturaTarih FROM faturabaslik WHERE MusteriID IN ($params) AND FaturaTuru IN (1,2)");
+    $query->execute(array_keys($matches));
+    $lastSync = $lastInvoice = [];
+    foreach ($query as $row) {
+        $customer = $row['MusteriID'];
+        $time = $state['invoice_import_times'][$company][$row['ID']] ?? 0;
+        if ($time) $lastSync[$customer] = max($time, $lastSync[$customer] ?? 0);
+        $date = substr((string)$row['FaturaTarih'], 0, 10);
+        if ($date > '0000-00-00') $lastInvoice[$customer] = max($date, $lastInvoice[$customer] ?? '');
+    }
+    $zone = new DateTimeZone('Europe/Istanbul');
+    foreach ($matches as $id => $item) {
+        $matches[$id]['last_sync'] = isset($lastSync[$id])
+            ? (new DateTimeImmutable('@' . $lastSync[$id]))->setTimezone($zone)->format('Y-m-d H:i:s') : null;
+        $matches[$id]['last_invoice'] = $lastInvoice[$id] ?? null;
+    }
+    usort($matches, fn($a,$b) => ($b['last_sync'] <=> $a['last_sync'])
+        ?: ($b['last_invoice'] <=> $a['last_invoice']) ?: ($a['id'] <=> $b['id']));
+    return $matches;
+}
+
+function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $currency, bool $allowCreateCustomer, ?callable $request = null, ?string $tagId = null, ?int $selectedCustomer = null): array
 {
     $document = parasut_invoice_document($state, $id, $request);
     $document = parasut_resolve_document_status($state, $document, $request);
@@ -164,7 +226,15 @@ function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $cur
     $draft = parasut_import_draft($document, $currency, $tagId);
     $archive = isset($draft['recipient']);
     $driver = $pdo->getAttribute(PDO::ATTR_DRIVER_NAME);
+    $legacy = [];
     if ($driver === 'mysql') {
+        foreach ($pdo->query("SELECT TABLE_NAME,COLUMN_NAME FROM information_schema.COLUMNS WHERE TABLE_SCHEMA=DATABASE()
+            AND TABLE_NAME IN ('adresdefteri','faturabaslik','faturadetay') AND CHARACTER_SET_NAME='latin5'") as $column) {
+            $legacy[$column['TABLE_NAME']][$column['COLUMN_NAME']] = true;
+        }
+        if (isset($legacy['faturabaslik']['faturaNo'])) {
+            $draft['header']['faturaNo'] = parasut_import_legacy_text($draft['header']['faturaNo'], 'faturaNo');
+        }
         $engines = $pdo->query("SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN ('adresdefteri','faturabaslik','faturadetay')")->fetchAll(PDO::FETCH_KEY_PAIR);
         foreach (['adresdefteri','faturabaslik','faturadetay'] as $table) if (strtoupper($engines[$table] ?? '') !== 'INNODB') throw new InvalidArgumentException('Güvenli fatura aktarımı için ' . $table . ' tablosu InnoDB olmalıdır. Veri Temizleme ekranındaki tablo motoru adımını kullanın.');
     } elseif ($driver !== 'sqlite') throw new RuntimeException('Desteklenmeyen veritabanı.');
@@ -183,19 +253,38 @@ function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $cur
             if ($findMapped->fetchColumn()) { $pdo->rollBack(); return ['status'=>'exists', 'local_id'=>(int)$mapped, 'remote_id'=>$id]; }
         }
         $matches = [];
-        foreach ($pdo->query('SELECT ID, FirmaAd, VergiNo FROM adresdefteri') as $customer) {
-            $same = !$archive && $draft['customer']['VergiNo'] !== ''
-                ? preg_replace('/\D/', '', (string)$customer['VergiNo']) === $draft['customer']['VergiNo']
-                : mb_strtoupper(trim((string)$customer['FirmaAd'])) === mb_strtoupper($draft['customer']['FirmaAd']);
-            if ($same) $matches[] = (int)$customer['ID'];
+        $tax = $draft['customer']['VergiNo'] ?? '';
+        $normalize = fn($name)=>mb_strtoupper(database_plain_punctuation(trim((string)$name)));
+        $account = $normalize($draft['customer']['FirmaAd']);
+        $contact = (string)($document['data']['relationships']['contact']['data']['id'] ?? '');
+        $identity = $archive ? ['archive',$account] : ['invoice',$contact ?: $account,$tax];
+        $key = hash('sha256',json_encode($identity,JSON_THROW_ON_ERROR));
+        $remembered = $state['invoice_customers'][$company][$key] ?? null;
+        $personal = $driver === 'mysql' ? ', Ad, Soyad' : '';
+        foreach ($pdo->query("SELECT ID, FirmaAd, VergiNo, VergiD $personal FROM adresdefteri") as $customer) {
+            $same = $tax !== ''
+                ? preg_replace('/\D/', '', (string)$customer['VergiNo']) === $tax
+                : $normalize($customer['FirmaAd']) === $account;
+            if (!$same) continue;
+            $candidate = (int)$customer['ID'];
+            $name = trim((string)$customer['FirmaAd']) ?: trim(($customer['Ad'] ?? '') . ' ' . ($customer['Soyad'] ?? ''));
+            $matches[$candidate] = ['id'=>$candidate, 'name'=>$name ?: 'Adsız cari', 'office'=>$allowCreateCustomer ? $customer['VergiD'] : null];
         }
-        if (count($matches) > 1) throw new InvalidArgumentException($archive ? 'Aynı isimde birden fazla cari var: ' . $draft['customer']['FirmaAd'] : 'Birden fazla cari eşleşti; vergi numarasını kontrol edin.');
+        if ($selectedCustomer !== null && !isset($matches[$selectedCustomer])) {
+            throw new InvalidArgumentException('Seçilen cari artık bu faturayla eşleşmiyor. Yeniden deneyin.');
+        }
+        $customerId = $selectedCustomer ?? (isset($matches[$remembered]) ? $remembered : null);
+        if ($customerId === null && (count($matches) > 1 || ($remembered !== null && $matches))) {
+            $pdo->rollBack();
+            return ['status'=>'choose_customer','remote_id'=>$id,'account'=>$draft['customer']['FirmaAd'],
+                'candidates'=>parasut_customer_choices($pdo, $state, $company, $matches)];
+        }
         $createdCustomer = false;
         if (!$matches) {
             if (!$allowCreateCustomer) throw new InvalidArgumentException('Cari bulunamadı. Yeni cari için Cari Kartlar yetkisi gereklidir.');
             if (!$archive && !preg_match('/^\d{10,11}$/D', $draft['customer']['VergiNo'])) throw new InvalidArgumentException('Yeni cari için 10/11 haneli vergi no gerekli. Önce cari kartını oluşturun.');
-            $customerId = parasut_import_insert($pdo, 'adresdefteri', $draft['customer']); $createdCustomer = true;
-        } else $customerId = $matches[0];
+            $customerId = parasut_import_insert($pdo, 'adresdefteri', $draft['customer'], $legacy); $createdCustomer = true;
+        } else $customerId ??= array_key_first($matches);
         $productIndex = parasut_code_index($pdo->query('SELECT ID, barkod1, isbn FROM asp_urun'));
         $unlinked = 0;
         foreach ($draft['lines'] as &$line) {
@@ -203,9 +292,10 @@ function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $cur
             if (count($ids) === 1) $line['urunID'] = (int)$ids[0]; else $unlinked++;
         }
         unset($line);
-        $invoiceId = parasut_import_insert($pdo, 'faturabaslik', $draft['header'] + ['MusteriID'=>$customerId, 'FaturaNotlar'=>mb_substr($notes, 0, 255)]);
-        foreach ($draft['lines'] as $line) parasut_import_insert($pdo, 'faturadetay', $line + ['faturaID'=>$invoiceId, 'musteriID'=>$customerId]);
-        if (mb_strlen($notes) > 255) {
+        $storedNotes = isset($legacy['faturabaslik']['FaturaNotlar']) ? database_plain_punctuation($notes) : $notes;
+        $invoiceId = parasut_import_insert($pdo, 'faturabaslik', $draft['header'] + ['MusteriID'=>$customerId, 'FaturaNotlar'=>mb_substr($storedNotes, 0, 255)], $legacy);
+        foreach ($draft['lines'] as $line) parasut_import_insert($pdo, 'faturadetay', $line + ['faturaID'=>$invoiceId, 'musteriID'=>$customerId], $legacy);
+        if (mb_strlen($storedNotes) > 255 || $storedNotes !== $notes) {
             require_once __DIR__ . '/invoice_pdf_service.php';
             $path = invoice_pdf_dir() . '/' . $invoiceId . '.json';
             $file = fopen($path, 'xb');
@@ -225,7 +315,9 @@ function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $cur
         throw $error;
     }
     $state['invoices'][$company][$id] = $invoiceId;
-    return ['status'=>'imported', 'local_id'=>$invoiceId, 'remote_id'=>$id, 'created_customer'=>$createdCustomer,
+    $state['invoice_import_times'][$company][$invoiceId] = time();
+    if ($selectedCustomer !== null) $state['invoice_customers'][$company][$key] = $customerId;
+    return ['status'=>'imported', 'local_id'=>$invoiceId, 'remote_id'=>$id, 'created_customer'=>$createdCustomer, 'customer_id'=>$customerId,
         'archive_status'=>$draft['archive_status'] ?? null,
         'archive_account'=>$archive ? $draft['customer']['FirmaAd'] : null, 'unlinked_products'=>$unlinked];
 }

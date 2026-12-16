@@ -7,12 +7,62 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync('public/assets/app.js', 'utf8');
 const css = fs.readFileSync('public/assets/app.css', 'utf8');
 const functions = source.slice(source.indexOf('  function inputForField('), source.indexOf('  async function initializeCariEditor('))
-  + source.slice(source.indexOf('  let lookupSequence'), source.indexOf('  async function openEditor('));
+  + source.slice(source.indexOf('  function invoiceProductButton('), source.indexOf('  async function openInvoice('))
+  + source.slice(source.indexOf('  function chooseInvoiceCustomer('), source.indexOf('  async function openParasutInvoices('))
+  + source.slice(source.indexOf('  async function initializeRelations('), source.indexOf('  function applyStoredWindowLayout('));
 
 async function test() {
   const check = (ok, message) => { if (!ok) throw Error(message); };
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const form = document.querySelector('form');
+  for (const [table, names] of Object.entries({
+    banka_kasa:['yatirildi','cekildi','genelFirmaDir','bankaKendini'],
+    cek_senet_kasa:['alindi','verildi','cek_senet','tahsil_et','ode','iade','cek_notAvailable'],
+    asp_urun:['satistayok','fiyatKDVDahil'],
+    birimler:['ondalikVar'],
+    cari_duzeltme_kayitlari:['CariSifirla'],
+    adresgruplari:['urunIndirimKullan'],
+  })) {
+    names.forEach((name,i) => {
+      const tiny = table === 'banka_kasa' || (table === 'cek_senet_kasa' && name !== 'cek_notAvailable');
+      const type = tiny ? (i % 2 ? 'tinyint(3) unsigned' : 'tinyint(4)') : (table === 'adresgruplari' ? 'varchar(5)' : 'int(10) unsigned');
+      const meta = {name, type, extra:'', default:'1'};
+      form.innerHTML = editorField(meta, i % 2 ? '1' : 0, table);
+      const box = form.querySelector('input[type=checkbox]');
+      const label = box.closest('label');
+      const text = label.querySelector('span');
+      const center = el => el.getBoundingClientRect().top + el.getBoundingClientRect().height / 2;
+      check(text.textContent === name && Math.abs(center(box)-center(text)) < 2, 'Flag label not inline');
+      check(box.checked === Boolean(i % 2) && editorValues(form)[name] === String(i % 2), 'Flag initial state incorrect');
+      text.click();
+      check(editorValues(form)[name] === String(1 - i % 2), 'Flag toggle did not serialize');
+      form.innerHTML = editorField(meta, undefined, table);
+      check(editorValues(form)[name] === '1', 'Flag default lost');
+      form.innerHTML = editorField(meta, 2, table);
+      check(editorValues(form)[name] === '2', 'Non-binary value overwritten');
+    });
+  }
+  for (const [table, name] of [
+    ['banka_kasa','taksit'], ['hesaplar','brokeGun'], ['birimler','altBirimCarpan'], ['kasa','urunAdet'],
+    ['faturabaslik','gayriResmi'], ['faturabaslik','odemeYapildi'],
+  ]) {
+    form.innerHTML = editorField({name,type:'int(11)',extra:''}, 1, table);
+    check(form.querySelector('input[type=number]'), name + ' must remain numeric');
+  }
+  const match = {account:'Test',candidates:[{id:42,name:'First',last_sync:'2026-12-13 11:00:00',last_invoice:'2026-12-10'},{id:57,name:'Second'.repeat(25)}]};
+  const selection = chooseInvoiceCustomer('ABC',match);
+  const dialog = document.querySelector('dialog');
+  check(dialog.open && !dialog.querySelector('input:checked') && dialog.querySelector('[value="import"]').disabled, 'Ambiguous customer preselected');
+  check(dialog.offsetHeight < 500 && dialog.scrollWidth <= dialog.clientWidth, 'Oversized picker');
+  check(dialog.textContent.includes('13.12.2026') && dialog.textContent.includes('10.12.2026'), 'Customer history missing');
+  dialog.querySelector('[value="57"]').click();
+  dialog.querySelector('[value="import"]').click();
+  check(await selection === 57, 'Wrong invoice customer returned');
+  const skipped = chooseInvoiceCustomer('ABC',{account:'Test',candidates:Array.from({length:50},(_,id)=>({id:id+1,name:'Test'}))});
+  const panel = document.querySelector('dialog details');
+  check(panel.scrollHeight > panel.clientHeight && document.querySelector('dialog footer').getBoundingClientRect().bottom <= innerHeight, 'Long list hides buttons');
+  document.querySelector('dialog [value="skip"]').click();
+  check(await skipped === null && !document.querySelector('dialog'), 'Skip did not dismiss customer selection');
   const field = {extra:'', name:'ode_kasaID', relation:['kasa','Aciklama'], nullable:false};
   for (const value of [0, 12, 99, null]) {
     form.innerHTML = inputForField({...field, nullable:value === null}, value, 'cek_senet_kasa');
@@ -46,6 +96,76 @@ async function test() {
     list.lastElementChild.click();
     check(stored() === (value === null ? '' : '0') && input.value === '', 'Clear failed');
   }
+  const originalShow = HTMLElement.prototype.showPopover;
+  for (const mode of ['native', 'missing', 'throws']) {
+    if (mode === 'missing') HTMLElement.prototype.showPopover = undefined;
+    if (mode === 'throws') HTMLElement.prototype.showPopover = () => { throw Error('Unsupported'); };
+    const invoice = await openNewInvoice(null);
+    invoice.body.style.cssText = 'position:absolute;top:0;left:0;width:100%;height:240px;overflow:hidden';
+    const receiver = invoice.body.querySelector('[data-relation-search]');
+    check(receiver, invoice.body.textContent);
+    const toggle = invoice.body.querySelector('[data-lookup-toggle]');
+    const arrowRect = toggle.getBoundingClientRect(), fieldRect = receiver.getBoundingClientRect();
+    check(Math.abs(arrowRect.right-fieldRect.right) < 1 && parseFloat(getComputedStyle(receiver).paddingRight) >= arrowRect.width, 'Receiver arrow overlaps text');
+    toggle.click();
+    receiver.value = 'Other';
+    receiver.dispatchEvent(new Event('input', {bubbles:true}));
+    await wait(250);
+    const option = invoice.body.querySelector('[role=option]');
+    check(option && option.textContent.includes('Other'), mode + ' receiver search failed');
+    const rect = option.getBoundingClientRect();
+    check(document.elementFromPoint(rect.left+5,rect.top+5) === option, mode + ' receiver list obstructed');
+    option.click();
+    await wait(10);
+    check(invoice.body.querySelector('[name=MusteriID]').value === '42' && receiver.value === '#42 — Other', mode + ' receiver selection failed');
+    check(invoice.body.querySelector('[data-customer-tax-number]').textContent === '12345', mode + ' tax details missing');
+    check(invoice.body.querySelector('[data-options]').hidden, mode + ' list still visible');
+    if (mode === 'native') {
+      invoice.body.style.width = '1178px';
+      invoice.body.style.height = '726px';
+      const search = invoice.body.querySelector('[data-product-search]');
+      for (let i=0; i<20; i++) {
+        search.value = 'Test';
+        await search.onkeydown({key:'Enter',preventDefault(){}});
+      }
+      const grid = invoice.body.querySelector('table').parentElement;
+      grid.scrollTop = 0;
+      const count = [...grid.querySelectorAll('[data-line]')].filter(row => row.getBoundingClientRect().bottom <= grid.getBoundingClientRect().bottom).length;
+      document.querySelector('output').dataset.rows = count;
+      check(count >= 11, 'Too few visible invoice lines');
+      const notes = invoice.body.querySelector('details');
+      check(!notes.open, 'Blank notes expanded');
+      notes.querySelector('summary').click();
+      notes.querySelector('textarea').value = 'Test note';
+      notes.querySelector('summary').click();
+      check(new FormData(invoice.body.querySelector('form')).get('FaturaNotlar') === 'Test note', 'Collapsed notes lost');
+      for (const width of [1178, 850, 420]) {
+        invoice.body.style.width = width+'px';
+        const header = invoice.body.querySelector('.invoice-entry-head');
+        check(header.scrollWidth <= header.clientWidth, 'Header overflow at '+width);
+        check(invoice.body.querySelector('[data-total]').getBoundingClientRect().bottom <= invoice.body.getBoundingClientRect().bottom, 'Total clipped at '+width);
+      }
+    }
+    closeWindow(invoice);
+  }
+  HTMLElement.prototype.showPopover = originalShow;
+  const edit = () => openEditor('asp_urun','Kitaplar',null,null);
+  const syncButton = '[data-sync-book]';
+  const restricted = await edit();
+  check(!restricted.body.querySelector(syncButton), 'Sync visible without access');
+  closeWindow(restricted);
+  permissions.add('table:asp_urun');
+  const local = await edit();
+  local.body.querySelector('[type=submit]').click();
+  await wait(10);
+  check(saves.length === 1 && syncs.length === 0, 'Save triggered sync');
+  const book = await edit();
+  book.body.querySelector(syncButton).click();
+  await wait(10);
+  check(syncs[0] === 42 && !book.el.isConnected, 'New product sync failed');
+  document.querySelector(syncButton).click();
+  await wait(10);
+  check(saves[2].ID === 42 && syncs[1] === 42 && !document.querySelector(syncButton), 'Retry lost saved ID');
 }
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'cinius-lookup-'));
@@ -53,8 +173,27 @@ try {
   const file = path.join(dir, 'test.html');
   fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>${css}</style>
     <form></form><output></output><script>
-    const escapeHtml = String;
-    const api = async url => ({options:url.includes('id=99') ? [] : url.includes('q=Other')
+    const escapeHtml = String, formatMoney = String;
+    const permissions = new Set(), saves = [], syncs = [];
+    const createWindow = () => {
+      const el = document.body.appendChild(document.createElement('div'));
+      return {el,body:el};
+    };
+    const closeWindow = win => win.el.remove(), scheduleSaveOpenWindows = () => {}, toast = () => {}, confirm = () => true;
+    const parasutApi = async (action, data) => {
+      if (action === 'sync_book') syncs.push(data.id);
+      if (syncs.length === 1) throw Error('Simulated failure');
+      return {action:'updated',remote_id:71};
+    };
+    const api = async (url, options) => url.includes('action=metadata&table=faturabaslik') ? {fields:[
+      {name:'MusteriID',extra:'',relation:['adresdefteri','FirmaAd']},
+      {name:'FaturaTuru',extra:'',value_labels:{1:'Satış'}}
+    ]}
+      : url.includes('action=invoice_customer&id=42') ? {record:{AliciAd:'Other',AliciVergiNo:'12345'}}
+      : url.includes('action=metadata') ? {fields:[]}
+      : url.includes('action=record') ? {record:{ID:42}}
+      : url.includes('action=save') ? (saves.push(JSON.parse(options.body).record), {id:42})
+      : ({options:url.includes('id=99') ? [] : url.includes('q=Other')
       ? [{ID:42,label:'Other'}] : [{ID:12,label:'Test'}]});
     ${functions}
     (${test})().then(() => document.querySelector('output').textContent = 'passed')
@@ -62,9 +201,10 @@ try {
     </script>`);
   const result = execFileSync(process.env.CHROME_PATH || 'C:/Program Files/Google/Chrome/Application/chrome.exe',
     ['--headless','--disable-background-networking','--no-first-run','--user-data-dir=' + path.join(dir,'profile'),
-      '--virtual-time-budget=5000','--dump-dom',file], {encoding:'utf8',timeout:25000,windowsHide:true});
-  assert.equal(result.match(/<output>(.*?)<\/output>/)?.[1], 'passed');
-  console.log('Lookup rendering, search, selection, clearing and unchanged IDs passed.');
+      '--window-size=1280,900','--virtual-time-budget=5000','--dump-dom',file], {encoding:'utf8',timeout:25000,windowsHide:true});
+  assert.equal(result.match(/<output[^>]*>(.*?)<\/output>/)?.[1], 'passed');
+  console.log('Visible invoice lines:', result.match(/data-rows="(\d+)"/)?.[1]);
+  console.log('Lookup and invoice receiver tests passed with native, missing and failing popovers.');
 } finally {
   fs.rmSync(dir, {recursive:true, force:true, maxRetries:3});
 }

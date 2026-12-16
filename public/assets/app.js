@@ -639,6 +639,60 @@
     } catch (error) { win.body.innerHTML = `<p class="p-5 text-red-700" role="alert">${escapeHtml(error.message)}</p>`; }
   }
 
+  function chooseInvoiceCustomer(number, result) {
+    return new Promise(resolve => {
+      const dialog = document.createElement('dialog');
+      dialog.className = 'invoice-customer-picker';
+      dialog.setAttribute('aria-labelledby', 'customer-picker-title');
+      const date = value => value ? escapeHtml(value.slice(0,10).split('-').reverse().join('.')) : '—';
+      dialog.innerHTML = `<form method="dialog">
+        <header>
+          <h2 id="customer-picker-title">Fatura için cari seçin</h2>
+          <p><strong>${escapeHtml(number)}</strong> · ${escapeHtml(result.account)}</p>
+        </header>
+        <details open>
+          <summary>${result.candidates.length} eşleşen cari kart</summary>
+          <div class="customer-choices" role="radiogroup" aria-label="Eşleşen cari kartlar">
+            ${result.candidates.map(item => `<label>
+              <input type="radio" required name="customer" value="${Number(item.id)}">
+              <span class="customer-identity"><strong>${escapeHtml(item.name)}</strong>
+                <small>#${Number(item.id)}${item.office ? ' · ' + escapeHtml(item.office) : ''}</small>
+              </span>
+              <span class="customer-history">
+                <span>Son aktarım <b>${date(item.last_sync)}</b></span>
+                <span>Son fatura <b>${date(item.last_invoice)}</b></span>
+              </span>
+            </label>`).join('')}
+          </div>
+        </details>
+        <footer>
+          <p>Başarılı aktarımdan sonra seçiminiz hatırlanır.</p>
+          <button type="button" class="toolbar-button" value="skip">Bu faturayı atla</button>
+          <button type="submit" class="toolbar-button bg-blue-600 text-white" value="import" disabled>Seç ve içe aktar</button>
+        </footer>
+      </form>`;
+      const finish = choice => {
+        dialog.close();
+        dialog.remove();
+        resolve(choice);
+      };
+      const form = dialog.querySelector('form');
+      form.querySelector('[value="skip"]').onclick = () => finish(null);
+      form.onchange = () => {
+        const selected = form.querySelector('input:checked');
+        form.querySelector('[value="import"]').disabled = !selected;
+        form.querySelector('summary').textContent = 'Seçilen cari #' + selected.value + ' · ' + selected.closest('label').querySelector('strong').textContent;
+      };
+      form.onsubmit = event => {
+        event.preventDefault();
+        if (form.elements.customer.value) finish(Number(form.elements.customer.value));
+      };
+      dialog.oncancel = event => { event.preventDefault(); finish(null); };
+      document.body.append(dialog);
+      dialog.showModal();
+    });
+  }
+
   async function openParasutInvoices() {
     const win = createWindow('parasut-invoices', 'Paraşüt — Faturaları Karşılaştır', 1180, 720);
     if (!win) return;
@@ -757,9 +811,20 @@
           render();
           try {
             const tag_id = row.document_type === 'e_archives' ? (row.tagId || row.tags[0]?.id || '') : undefined;
-            const result = await parasutApi('import_invoice', {id, tag_id});
+            let result = await parasutApi('import_invoice', {id, tag_id});
+            if (result.status === 'choose_customer') {
+              const customer_id = await chooseInvoiceCustomer(row.number || id, result);
+              if (!customer_id) {
+                selected.delete(id);
+                row.match.reason = 'Cari seçilmedi. Fatura atlandı.';
+                render();
+                continue;
+              }
+              result = await parasutApi('import_invoice', {id, tag_id, customer_id});
+            }
             row.match = {status:'exists', reason:result.status === 'imported' ? 'İçe aktarıldı' : 'Zaten kayıtlı', local_ids:[result.local_id]};
             row.importable = false; selected.delete(id);
+            if (result.customer_id) row.match.reason += ` · Cari #${result.customer_id}`;
             if (result.archive_status === 'reporting') row.match.reason += ' · Raporlama sürüyor';
             row.match.reason += `${result.archive_account ? ` · ${result.archive_account}` : ''}${result.created_customer ? ' · Yeni cari oluşturuldu' : ''}${result.unlinked_products ? ` · ${result.unlinked_products} satır stok kartına bağlanamadı` : ''}`;
           } catch (error) { importErrors.set(id, error.message); row.match.reason = 'İçe aktarılamadı.'; }
@@ -1115,19 +1180,34 @@
       const currency = metadata.currency || 'TL';
       win.body.innerHTML = `<form class="flex h-full flex-col" data-invoice-create>
         <div class="flex shrink-0 items-center gap-2 border-b border-slate-300 bg-slate-200 p-2"><button type="submit" class="toolbar-button bg-blue-600 text-white">✓ Faturayı Kaydet</button><button type="button" class="toolbar-button" data-cancel>İptal</button><button type="button" class="toolbar-button" data-import-pdf>⇧ PDF İçe Aktar</button></div>
-        <div class="shrink-0 border-b border-slate-300 bg-white p-3 grid grid-cols-2 gap-x-6 gap-y-2 text-sm md:grid-cols-4">
+        <div class="invoice-entry-head border-b border-slate-300 bg-white">
+          <div class="invoice-entry-fields">
           <label>Fatura No<input name="faturaNo" class="form-input" maxlength="45"></label>
-          <div><label>Tarih<input name="FaturaTarih" type="datetime-local" step="1" class="form-input" required value="${date}"></label><label>Vade<input name="FaturaVade" type="datetime-local" step="1" class="form-input" required value="${date}"></label></div>
-          <div>Cari / Alıcı${customerField}<strong data-customer-name></strong><div class="mt-2 text-xs"><span class="text-slate-500">Vergi No: </span><span data-customer-tax-number>—</span></div><div class="text-xs"><span class="text-slate-500">Vergi Dairesi: </span><span data-customer-tax-office>—</span></div></div>
-          <div>Tür / Ödeme${typeField}<select name="odemeYapildi" class="form-input"><option value="0">Ödenmedi</option><option value="1">Ödendi</option></select></div>
-          <div class="md:col-span-2"><span class="block text-xs text-slate-500">Teslimat adresi</span><span data-address>—</span></div>
-          <div class="text-right tabular-nums"><span class="block text-xs text-slate-500">Ara toplam / İndirim / KDV</span><span data-subtotals></span></div>
-          <div class="rounded bg-emerald-50 px-3 py-1 text-right tabular-nums text-emerald-800"><span class="block text-xs">Genel Toplam</span><strong class="text-lg" data-total></strong></div>
-          <label class="md:col-span-4">Notlar<textarea name="FaturaNotlar" class="form-input" ${imported ? '' : 'maxlength="255"'}></textarea></label>
+          <label>Tarih<input name="FaturaTarih" type="datetime-local" step="1" class="form-input" required value="${date}"></label>
+          <label>Vade<input name="FaturaVade" type="datetime-local" step="1" class="form-input" required value="${date}"></label>
+          <div>Cari / Alıcı${customerField}</div>
+          <label>Tür${typeField}</label>
+          <label>Ödeme<select name="odemeYapildi" class="form-input"><option value="0">Ödenmedi</option><option value="1">Ödendi</option></select></label>
+          </div>
+          <div class="invoice-entry-info">
+            <strong data-customer-name></strong>
+            <span>Vergi No: <span data-customer-tax-number>—</span></span>
+            <span>Vergi Dairesi: <span data-customer-tax-office>—</span></span>
+            <span>Teslimat adresi: <span data-address>—</span></span>
+          </div>
+          <details ${imported?.header.FaturaNotlar ? 'open' : ''}>
+            <summary class="cursor-pointer font-semibold text-blue-700">Notlar</summary>
+            <textarea name="FaturaNotlar" aria-label="Notlar" rows="2" class="form-input" ${imported ? '' : 'maxlength="255"'}></textarea>
+          </details>
         </div>
         <div class="min-h-0 flex-1 overflow-auto bg-white"><table class="invoice-line-table min-w-full border-collapse"><thead><tr class="bg-slate-200 text-left text-xs">${['No','ISBN','Ürün / Kitap','Miktar','Birim Fiyat','İndirim %','KDV %','Satır Toplamı',''].map(label => `<th class="p-2 border-b border-r border-slate-300">${label}</th>`).join('')}</tr></thead><tbody data-lines></tbody></table>
           <div class="relative p-2"><input class="form-input" data-product-search placeholder="ISBN veya ürün adı ile yeni satır ekle…" autocomplete="off" role="combobox" aria-label="ISBN veya ürün adı" aria-expanded="false"><div data-product-results role="listbox" class="hidden border border-slate-300 bg-white shadow-lg"></div></div>
-        </div><div class="shrink-0 border-t border-slate-300 bg-slate-100 p-3 text-sm text-slate-500" data-line-count></div>
+        </div>
+        <div class="invoice-entry-footer border-t border-slate-300 bg-slate-100 text-xs text-slate-600 tabular-nums">
+          <span data-line-count></span>
+          <span>Ara toplam / İndirim / KDV <strong data-subtotals></strong></span>
+          <span class="rounded bg-emerald-50 px-3 py-1 text-emerald-800">Genel Toplam <strong class="text-lg" data-total></strong></span>
+        </div>
       </form>`;
       const form = win.body.querySelector('form');
       form.querySelector('[data-import-pdf]').onclick = event => importInvoicePdf(parentWin, event.currentTarget);
@@ -1627,10 +1707,10 @@
       return `<div class="relation-control relative" data-relation data-target="${escapeHtml(target)}" data-label="${escapeHtml(label)}" data-empty="${empty}">
         <input type="hidden" name="${name}" value="${escapeHtml(stored === '' ? empty : stored)}">
         <input class="form-input" style="padding-right:2.5rem" data-relation-search role="combobox" aria-label="${name}" aria-expanded="false" aria-autocomplete="list" placeholder="Seçilmedi" autocomplete="off">
-        <button type="button" data-lookup-toggle tabindex="-1" aria-label="${name} seçeneklerini göster" class="absolute right-0 top-0 flex h-full items-center justify-center text-slate-600" style="width:2.5rem">
+        <button type="button" data-lookup-toggle tabindex="-1" aria-label="${name} seçeneklerini göster" class="absolute top-0 flex h-full items-center justify-center text-slate-600" style="right:0;width:2.5rem">
           <svg width="18" height="18" viewBox="0 0 20 20" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="m5 7 5 5 5-5"/></svg>
         </button>
-        <div popover="manual" role="listbox" data-options class="rounded border border-slate-300 bg-white text-sm shadow-xl" style="position:fixed;inset:auto;margin:0;padding:0;overflow:auto"></div>
+        <div hidden role="listbox" data-options class="rounded border border-slate-300 bg-white text-sm shadow-xl" style="position:fixed;inset:auto;margin:0;padding:0;overflow:auto;z-index:10000"></div>
       </div>`;
     }
     if (/longtext|text/i.test(field.type) || /varchar\(([3-9]\d\d|\d{4,})\)/i.test(field.type)) return `<textarea class="form-input min-h-24" name="${name}">${escapeHtml(raw)}</textarea>`;
@@ -1638,6 +1718,40 @@
     if (/^date/i.test(field.type)) return `<input class="form-input" type="date" name="${name}" value="${escapeHtml(String(raw).startsWith('0000-00-00') ? '' : raw)}">`;
     if (/int|double|float|decimal/i.test(field.type)) return `<input class="form-input" type="number" step="any" name="${name}" value="${escapeHtml(raw)}">`;
     return `<input class="form-input" name="${name}" value="${escapeHtml(raw)}">`;
+  }
+
+  const additionalEditorFlags = new Set([
+    'asp_urun.satistayok', 'asp_urun.fiyatKDVDahil',
+    'birimler.ondalikVar', 'cari_duzeltme_kayitlari.CariSifirla',
+    'cek_senet_kasa.cek_notAvailable', 'adresgruplari.urunIndirimKullan',
+  ]);
+
+  function editorField(field, value, table) {
+    const name = escapeHtml(field.name);
+    const label = `<span>${name}</span><span class="font-normal text-slate-400">${escapeHtml(field.type)}</span>${field.nullable ? '' : '<span class="text-red-500">*</span>'}`;
+    const comment = field.comment ? `<span class="mt-1 block text-xs text-slate-400">${escapeHtml(field.comment)}</span>` : '';
+    const raw = value === undefined ? field.default : value;
+    const flag = (/^tinyint\b/i.test(field.type) || additionalEditorFlags.has(`${table}.${field.name}`))
+      && !field.relation && !field.value_labels
+      && !/auto_increment/i.test(field.extra) && (raw == null || ['0','1'].includes(String(raw)));
+    if (flag) {
+      return `<div data-field="${name}">
+        <label class="flex cursor-pointer items-center gap-2 py-2 text-xs font-semibold text-slate-600">
+          <input type="checkbox" data-flag name="${name}" value="1" class="h-4 w-4 shrink-0" ${String(raw) === '1' ? 'checked' : ''}>
+          ${label}
+        </label>${comment}
+      </div>`;
+    }
+    return `<div class="block ${/longtext|text/i.test(field.type) ? 'md:col-span-2' : ''}" data-field="${name}"><span class="mb-1 flex items-center gap-2 text-xs font-semibold text-slate-600">${label}</span>${inputForField(field, value, table)}${comment}</div>`;
+  }
+
+  function editorValues(form) {
+    const values = Object.fromEntries(new FormData(form).entries());
+    // Browsers omit unchecked checkboxes from FormData.
+    form.querySelectorAll('input[data-flag]:enabled').forEach(box => {
+      values[box.name] = box.checked ? '1' : '0';
+    });
+    return values;
   }
 
   async function initializeCariEditor(form) {
@@ -1769,6 +1883,8 @@
     const hidden = control.querySelector('input[type="hidden"]');
     const toggle = control.querySelector('[data-lookup-toggle]');
     const list = control.querySelector('[data-options]');
+    let nativePopover = typeof list.showPopover === 'function' && typeof list.hidePopover === 'function';
+    if (nativePopover) list.setAttribute('popover', 'manual');
     const url = '?action=lookup&table=' + encodeURIComponent(control.dataset.target) + '&label=' + encodeURIComponent(control.dataset.label);
     list.id = 'lookup-' + (++lookupSequence);
     input.setAttribute('aria-controls', list.id);
@@ -1787,7 +1903,14 @@
       clearTimeout(timer);
       request++;
       opened = false;
-      list.hidePopover();
+      if (nativePopover && !list.hidden) {
+        try { list.hidePopover(); }
+        catch {
+          nativePopover = false;
+          list.removeAttribute('popover');
+        }
+      }
+      list.hidden = true;
       input.setAttribute('aria-expanded', 'false');
       input.removeAttribute('aria-activedescendant');
       restore();
@@ -1851,7 +1974,15 @@
       position();
       if (!opened) {
         opened = true;
-        list.showPopover();
+        list.hidden = false;
+        if (nativePopover) {
+          try { list.showPopover(); }
+          catch {
+            // Keep the positioned list usable if native popovers are unavailable.
+            nativePopover = false;
+            list.removeAttribute('popover');
+          }
+        }
       }
       const term = editing ? input.value.trim().replace(/^#/, '') : '';
       timer = setTimeout(async () => {
@@ -1921,7 +2052,7 @@
     try {
       const [metadata, recordData] = await Promise.all([api(`?action=metadata&table=${encodeURIComponent(table)}`), id ? api(`?action=record&table=${encodeURIComponent(table)}&id=${id}`) : Promise.resolve({record: {}})]);
       const record = id ? recordData.record : {...recordData.record, ...(restoreOptions.initialRecord || {})};
-      const fields = metadata.fields.map(field => `<div class="block ${/longtext|text/i.test(field.type) ? 'md:col-span-2' : ''}" data-field="${escapeHtml(field.name)}"><span class="mb-1 flex items-center gap-2 text-xs font-semibold text-slate-600"><span>${escapeHtml(field.name)}</span><span class="font-normal text-slate-400">${escapeHtml(field.type)}</span>${field.nullable ? '' : '<span class="text-red-500">*</span>'}</span>${inputForField(field, record[field.name], table)}${field.comment ? `<span class="mt-1 block text-xs text-slate-400">${escapeHtml(field.comment)}</span>` : ''}</div>`).join('');
+      const fields = metadata.fields.map(field => editorField(field, record[field.name], table)).join('');
       const deleteButton = id && ['adresdefteri', 'asp_urun'].includes(table) ? '<button class="toolbar-button bg-red-600 text-white hover:bg-red-700" type="button" data-delete-record>⌫ Sil</button>' : '';
       const editorActions = id && table === 'adresdefteri' ? (metadata.row_actions || []).map((action, index) => {
         const value = action.value === 'ID' ? id : record[action.value];
@@ -1932,6 +2063,11 @@
       const form = win.body.querySelector('form');
       await initializeRelations(form);
       if (table === 'adresdefteri') await initializeCariEditor(form);
+      if (table === 'asp_urun' && permissions.has('table:asp_urun')) {
+        const toolbar = form.querySelector('[data-close]').parentElement;
+        toolbar.classList.add('flex-wrap');
+        toolbar.insertAdjacentHTML('beforeend', '<button type="submit" class="toolbar-button text-blue-700" data-sync-book>↻ Paraşüt’e Ekle / Eşitle</button>');
+      }
       form.addEventListener('input', () => win.dirty = true);
       form.querySelector('[data-close]').onclick = () => closeWindow(win);
       if (form.querySelector('[data-delete-record]')) form.querySelector('[data-delete-record]').onclick = () => requestCascadeDelete(table, id, win);
@@ -1946,17 +2082,40 @@
       });
       form.onsubmit = async event => {
         event.preventDefault();
+        const sync = event.submitter?.hasAttribute('data-sync-book');
+        if (sync && !confirm('Ürün yerel olarak kaydedilecek. Paraşüt’te eşleşen kartın adı ve satış fiyatı güncellenecek. Eşleşme yoksa yeni kart açılacak (KDV %0, birim Adet). Devam edilsin mi?')) return;
         const button = form.querySelector('[type="submit"]'); button.disabled = true; button.textContent = 'Kaydediliyor…';
-        const payload = Object.fromEntries(new FormData(form).entries());
+        const payload = editorValues(form);
+        if (table === 'asp_urun') form.inert = true;
         if (id) payload.ID = id;
         try {
           const data = await api(`?action=save&table=${encodeURIComponent(table)}`, {method: 'POST', body: JSON.stringify({record: payload})});
-          win.dirty = false; toast(`Kayıt #${data.id} kaydedildi.`);
+          win.dirty = false;
+          if (!sync) toast(`Kayıt #${data.id} kaydedildi.`);
           if (restoreOptions.onSaved) restoreOptions.onSaved(data);
           if (parentWin?.kind === 'invoice') loadInvoice(parentWin);
           else if (parentWin) loadGrid(parentWin);
+          if (sync) {
+            button.textContent = 'Eşitleniyor…';
+            try {
+              const result = await parasutApi('sync_book', {id:Number(data.id)});
+              toast(`Ürün kaydedildi. Paraşüt kartı #${result.remote_id} ${result.action === 'created' ? 'oluşturuldu' : 'güncellendi'}.`);
+            } catch (error) {
+              toast(`Ürün #${data.id} yerel olarak kaydedildi. Paraşüt eşitlemesi tamamlanamadı. ${error.message}`, 'error');
+              if (!id && win.el.isConnected) {
+                closeWindow(win);
+                await openEditor(table, label, Number(data.id), parentWin);
+              }
+              return;
+            }
+          }
           closeWindow(win);
-        } catch (error) { toast(error.message, 'error'); button.disabled = false; button.textContent = '✓ Kaydet'; }
+        } catch (error) { toast(error.message, 'error'); }
+        finally {
+          form.inert = false;
+          button.disabled = false;
+          button.textContent = '✓ Kaydet';
+        }
       };
     } catch (error) { win.body.innerHTML = `<div class="p-8 text-center text-red-700">${escapeHtml(error.message)}</div>`; }
     return win;
@@ -2534,6 +2693,77 @@
     if (button.dataset.windowCommand === 'cascade') visible.forEach((win, index) => { if (win.maximized) maximizeWindow(win); Object.assign(win.el.style, {left: `${20 + index * 28}px`, top: `${16 + index * 25}px`, width: `${Math.min(900, desktop.clientWidth - 100)}px`, height: `${Math.min(580, desktop.clientHeight - 90)}px`}); fitWindowInsideDesktop(win); activateWindow(win); });
     if (button.dataset.windowCommand === 'tile' && visible.length) { const cols = Math.ceil(Math.sqrt(visible.length)), rows = Math.ceil(visible.length / cols), width = desktop.clientWidth / cols, height = desktop.clientHeight / rows; visible.forEach((win, index) => { win.maximized = false; Object.assign(win.el.style, {left: `${(index % cols) * width}px`, top: `${Math.floor(index / cols) * height}px`, width: `${width}px`, height: `${height}px`}); }); scheduleSaveOpenWindows(); }
   });
+  function watchDesktopVersion() {
+    const current = document.getElementById('desktop-version')?.dataset.build;
+    const dialog = document.getElementById('desktop-update');
+    if (!current || !dialog) return;
+    const finish = dialog.querySelector('[data-finish-work]');
+    const reload = dialog.querySelector('[data-reload]');
+    const message = dialog.querySelector('[data-update-message]');
+    const hasWork = () => [...windows.values()].some(win => win.dirty || win.body.querySelector('form[inert]'))
+      || !!document.querySelector('dialog[open]:not(#desktop-update)');
+    let lastCheck = Date.now(), checking = false, pending = false, finishing = false, timer;
+
+    function promptUpdate() {
+      if (document.hidden) return;
+      const busy = hasWork();
+      if ((finishing && busy) || (dialog.open && busy === (finish.style.display !== 'none'))) return;
+      finishing = false;
+      finish.style.display = busy ? '' : 'none';
+      message.textContent = busy
+        ? 'Kaydedilmemiş değişiklikler veya devam eden işlemler var. Yenilemeden önce işinizi tamamlayabilirsiniz.'
+        : 'Güncelleme yüklendi. Devam etmek için sayfayı yenileyin.';
+      if (!dialog.open) dialog.showModal();
+    }
+    dialog.oncancel = event => event.preventDefault();
+    finish.onclick = () => {
+      finishing = true;
+      dialog.close();
+    };
+    reload.onclick = () => {
+      if (hasWork() && !confirm('Kaydedilmemiş değişiklikler kaybolabilir ve devam eden işlemler kesilebilir. Sayfa yenilensin mi?')) return;
+      saveOpenWindows();
+      location.reload();
+    };
+
+    async function check() {
+      clearTimeout(timer);
+      if (document.hidden) return;
+      const remaining = Math.max(0, Math.min(60000, 60000 - (Date.now() - lastCheck)));
+      timer = setTimeout(check, remaining || 60000);
+      if (checking || remaining) return;
+      lastCheck = Date.now();
+      if (pending) {
+        finishing = false;
+        promptUpdate();
+        return;
+      }
+      checking = true;
+      const controller = new AbortController();
+      const timeout = setTimeout(() => controller.abort(), 10000);
+      try {
+        const response = await fetch('version.php', {cache:'no-store', credentials:'omit', signal:controller.signal});
+        if (!response.ok) return;
+        const version = (await response.text()).trim();
+        if (/^[a-f0-9]{16}$/.test(version) && version !== current) {
+          pending = true;
+          promptUpdate();
+          // Require refresh as soon as editors or transfers finish.
+          setInterval(promptUpdate, 1000);
+        }
+      } catch (_) {
+        // A temporary outage is not an update. Retry on the next minute.
+      } finally {
+        clearTimeout(timeout);
+        checking = false;
+      }
+    }
+    check();
+    document.addEventListener('visibilitychange', check);
+    window.addEventListener('pageshow', check);
+  }
+
+  watchDesktopVersion();
   window.addEventListener('beforeunload', saveOpenWindows);
   restoreOpenWindows();
   const updateClock = () => { document.getElementById('desktop-clock').textContent = new Intl.DateTimeFormat('tr-TR', {dateStyle: 'short', timeStyle: 'medium'}).format(new Date()); };

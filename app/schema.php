@@ -14,7 +14,7 @@ return [
 
     'asp_urun' => [
         'label' => 'Ürünler / Kitaplar', 'group' => 'Stok',
-        'list' => ['ID','isbn','kitapadi','ureticiID','CinYazarID','eder','barkod1'],
+        'list' => ['ID','isbn','kitapadi','ureticiID','CinYazarID','eder','barkod1','eklemeTarihi'],
         'virtual_list' => ['after'=>'eder', 'columns'=>['Satış','İade','Yazara Verilen']],
         'search' => ['kitapadi','isbn','barkod1'], 'name' => 'kitapadi',
         'relations' => ['birimID'=>['birimler','birim'],'ureticiID'=>['ureticiler','uretici'],'urunGrupID'=>['urungruplari','grup'],'CinYazarID'=>['adresdefteri','FirmaAd']],

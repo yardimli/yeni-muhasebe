@@ -234,6 +234,21 @@ function parasut_product_skip_reason(array $product, array $index): ?string
     return null;
 }
 
+function parasut_find_products_by_code(array &$state, string $company, string $searchCode, callable $request): array
+{
+    $matches = []; $page = 1;
+    do {
+        $result = $request($state, 'GET', "/$company/products", ['filter'=>['code'=>$searchCode], 'page'=>['number'=>$page, 'size'=>25]]);
+        if (!is_array($result['data'] ?? null)) throw new RuntimeException('Paraşüt ürün araması doğrulanamadı.');
+        foreach ($result['data'] as $item) {
+            if (parasut_normalize_code((string)($item['attributes']['code'] ?? '')) === $searchCode) $matches[(string)$item['id']] = $item;
+        }
+        $pages = max(1, (int)($result['meta']['total_pages'] ?? 1));
+        if ($pages > 20) throw new RuntimeException('Ürün kodu araması çok fazla sonuç verdi; Paraşüt kodlarını kontrol edin.');
+    } while (++$page <= $pages);
+    return $matches;
+}
+
 function parasut_sync_product(array &$state, array $product, array $options, string $currency, ?callable $request = null): array
 {
     $request ??= 'parasut_request';
@@ -248,15 +263,7 @@ function parasut_sync_product(array &$state, array $product, array $options, str
         $searchCodes[] = $localId;
     }
     foreach ($searchCodes as $searchCode) {
-        $matches = []; $page = 1;
-        do {
-            $result = $request($state, 'GET', "/$company/products", ['filter'=>['code'=>$searchCode], 'page'=>['number'=>$page, 'size'=>25]]);
-            foreach ($result['data'] ?? [] as $item) {
-                if (parasut_normalize_code((string)($item['attributes']['code'] ?? '')) === $searchCode) $matches[(string)$item['id']] = $item;
-            }
-            $pages = max(1, (int)($result['meta']['total_pages'] ?? 1));
-            if ($pages > 20) throw new RuntimeException('Ürün kodu araması çok fazla sonuç verdi; Paraşüt kodlarını kontrol edin.');
-        } while (++$page <= $pages);
+        $matches = parasut_find_products_by_code($state, $company, $searchCode, $request);
         if (count($matches) > 1) return ['local_id'=>$localId, 'action'=>'skipped', 'reason'=>'Paraşüt’te tekrarlanan barkod/ISBN: ' . $code];
         if (!$matches) continue;
         if ($searchCode !== $code && parasut_normalize_code((string)(reset($matches)['attributes']['barcode'] ?? '')) !== $code) {

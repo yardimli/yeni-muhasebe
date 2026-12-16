@@ -45,8 +45,10 @@ check($result['status'] === 'imported' && $result['created_customer'] && !$resul
 check((int)$pdo->query('SELECT urunID FROM faturadetay')->fetchColumn() === 7, 'Barcode did not link product.');
 check((float)$pdo->query('SELECT Toplam FROM faturabaslik')->fetchColumn() === 120.0, 'Total changed.');
 check($import()['status'] === 'exists', 'Repeat import duplicated invoice.');
+$savedMappings = $state['invoices'];
 unset($state['invoices']);
 check($import()['status'] === 'exists', 'Database replay protection failed.');
+$state['invoices'] = $savedMappings;
 $original = $document;
 foreach (['e_invoices'=>'successful','e_archives'=>'sent'] as $type=>$status) {
     $partial = $original;
@@ -81,7 +83,30 @@ $document = $original; $document['included'][2]['attributes']['quantity'] = 1.5;
 $document = $original; $document['data']['attributes']['invoice_no'] = 'ABC20260002';
 $document['data']['id'] = '92';
 $pdo->exec("INSERT INTO adresdefteri (FirmaAd,VergiNo) VALUES ('Duplicate','1234567890')");
-rejected($import);
+$notesDir = sys_get_temp_dir() . '/parasut-audit-' . bin2hex(random_bytes(8));
+mkdir($notesDir);
+check(isset($state['invoice_import_times'][12][1]), 'Successful import missing timestamp.');
+unset($state['invoice_import_times']);
+$event = ['action'=>'parasut_invoice_import','record_id'=>1,'time'=>'2026-12-12T22:00:00+00:00','details'=>['remote_id'=>'91','status'=>'imported']];
+$retry = $event;
+$retry['details']['status'] = 'exists';
+$retry['time'] = '2026-12-15T10:00:00+03:00';
+file_put_contents(storage_path('audit.log'), json_encode($event)."\n".json_encode($retry)."\n");
+try {
+    $choice = $import();
+} finally {
+    unlink(storage_path('audit.log'));
+    rmdir($notesDir);
+}
+check($choice['status'] === 'choose_customer' && count($choice['candidates']) === 2 && !$pdo->inTransaction(), 'Missing customer picker or open transaction.');
+check($choice['candidates'][0]['last_sync'] === '2026-12-13 01:00:00' && $choice['candidates'][0]['last_invoice'] === '2026-12-11', 'Wrong sync or invoice date.');
+check($choice['candidates'][1]['last_sync'] === null && $choice['candidates'][1]['last_invoice'] === null, 'Invented history.');
+rejected(fn()=>parasut_import_invoice($GLOBALS['state'], $pdo, '92', 'TL', true, $request, selectedCustomer:999));
+$pdo->exec("CREATE TRIGGER reject_selection BEFORE INSERT ON faturadetay BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
+rejected(fn()=>parasut_import_invoice($GLOBALS['state'], $pdo, '92', 'TL', true, $request, selectedCustomer:2));
+check(empty($state['invoice_customers']), 'Failed invoice saved the selection.');
+check(count($state['invoice_import_times'][12]) === 1, 'Failed invoice recorded a sync.');
+$pdo->exec('DROP TRIGGER reject_selection');
 $pdo->exec('DELETE FROM adresdefteri WHERE ID=2');
 $document['data']['attributes']['tax_number'] = '9876543210';
 $pdo->exec("CREATE TRIGGER fail_detail BEFORE INSERT ON faturadetay BEGIN SELECT RAISE(ABORT, 'fixture failure'); END");
@@ -141,4 +166,21 @@ try {
     if (is_file($file)) unlink($file);
     rmdir(dirname($file)); rmdir($notesDir);
 }
-echo "Paraşüt invoice import, replay protection, validation and rollback checks passed.\n";
+$document = $original;
+$document['data']['id'] = '100';
+$document['data']['attributes']['invoice_no'] = 'CHOICE1';
+$pdo->exec("INSERT INTO adresdefteri (FirmaAd,VergiNo) VALUES ('Second account','1234567890')");
+$selected = (int)$pdo->lastInsertId();
+$chosen = parasut_import_invoice($state,$pdo,'100','TL',false,$request,selectedCustomer:$selected);
+check($chosen['customer_id'] === $selected, 'Explicit selection ignored.');
+$document['data']['id'] = '101';
+$document['data']['attributes']['invoice_no'] = 'CHOICE2';
+$next = $import(false);
+check($next['customer_id'] === $selected && (int)$pdo->query("SELECT MusteriID FROM faturabaslik WHERE faturaNo='CHOICE2'")->fetchColumn() === $selected, 'Choice was not remembered.');
+$document['data']['id'] = '102';
+$document['data']['attributes']['invoice_no'] = 'CHOICE3';
+$pdo->exec("UPDATE adresdefteri SET VergiNo='123' WHERE ID=$selected");
+check($import()['status']==='choose_customer','Invalidated customer reused.');
+check(parasut_import_legacy_text('Türkiye’de Fuhuş','urunAD') === "Türkiye'de Fuhuş", 'Smart apostrophe conversion failed.');
+rejected(fn()=>parasut_import_legacy_text('📖','urunAD'));
+echo "Paraşüt invoice import, customer choice, replay protection, validation and rollback checks passed.\n";

@@ -1,6 +1,7 @@
 <?php
 declare(strict_types=1);
 require __DIR__ . '/../app/parasut_service.php';
+require __DIR__ . '/../app/parasut_sync.php';
 function check(bool $condition, string $message): void { if (!$condition) throw new RuntimeException($message); }
 function rejects(callable $operation, string $message): void {
     try { $operation(); } catch (InvalidArgumentException $error) { return; }
@@ -96,6 +97,29 @@ foreach (['FaturaTarih'=>'2026-12-10', 'Toplam'=>121, 'AliciVergiNo'=>'999999999
 check(parasut_invoice_match($invoice, [array_replace($local, ['FaturaTuru'=>3])], 'TL')['status'] === 'missing', 'Purchase invoice matched a sale.');
 check(parasut_invoice_match($invoice, [$local], 'USD')['status'] === 'review', 'Currency mismatch ignored.');
 $pdo = new PDO('sqlite::memory:', null, null, [PDO::ATTR_ERRMODE=>PDO::ERRMODE_EXCEPTION]);
+$pdo->exec("CREATE TABLE asp_urun (ID INTEGER, barkod1 TEXT, isbn TEXT, kitapadi TEXT, eder REAL);
+    INSERT INTO asp_urun VALUES (42, '', '978-123', 'Öykü', 250.25)");
+$single = ['config'=>['company_id'=>'13'], 'exports'=>['13'=>['id'=>'pending']]];
+$cards = $writes = [];
+$bookRequest = function (&$state, $method, $path, $query, $body = null) use (&$cards, &$writes): array {
+    if ($method === 'GET') return ['data'=>$cards[$query['filter']['code']] ?? []];
+    $writes[] = [$method, $path, $body['data']['attributes']];
+    return ['data'=>['id'=>'71']];
+};
+parasut_sync_book($pdo, $single, 42, 'TL', $bookRequest);
+check($writes[0][0] === 'POST' && $writes[0][2]['name'] === '978123 - Öykü' && $writes[0][2]['list_price'] === 250.25, 'Single product create failed.');
+check(parasut_exported($single, '13', ['ID'=>42,'isbn'=>'978123']) && $single['exports'][13]['id'] === 'pending', 'Single product mapping or bulk plan lost.');
+$cards[42][] = ['id'=>'71','attributes'=>['code'=>'42','barcode'=>'978123','archived'=>false,'currency'=>'TRL','vat_rate'=>10]];
+parasut_sync_book($pdo, $single, 42, 'TL', $bookRequest);
+check($writes[1] === ['PUT','/13/products/71',['name'=>'978123 - Öykü','list_price'=>227.5]], 'Excel card update failed.');
+$cards[978123][] = ['id'=>'72','attributes'=>['code'=>'978123']];
+rejects(fn()=>parasut_sync_book($pdo, $single, 42, 'TL', $bookRequest), 'Ambiguous remote matches accepted.');
+unset($cards[978123]);
+$cards[42][0]['attributes']['archived'] = true;
+rejects(fn()=>parasut_sync_book($pdo, $single, 42, 'TL', $bookRequest), 'Archived card accepted.');
+$pdo->exec("INSERT INTO asp_urun VALUES (43, '978123', '', 'Duplicate', 0)");
+rejects(fn()=>parasut_sync_book($pdo, $single, 42, 'TL', $bookRequest), 'Repeated local ISBN accepted.');
+check(count($writes) === 2, 'Unsafe product write.');
 $pdo->exec("CREATE TABLE faturabaslik (ID INTEGER, faturaNo TEXT, FaturaTuru INTEGER, FaturaTarih TEXT, Toplam REAL, AliciVergiNo TEXT);
     INSERT INTO faturabaslik VALUES (10, 'ABC20260001', 1, '2026-12-11', 120, '1234567890')");
 $listRequest = function (&$state, $method, $path, $query) use ($invoice): array {

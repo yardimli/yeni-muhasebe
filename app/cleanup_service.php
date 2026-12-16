@@ -645,14 +645,14 @@ function cleanup_product_archive_columns(): array
 
 function cleanup_product_field_value_expression(string $column): string
 {
-    return "CONVERT(TRIM(COALESCE(CAST(`$column` AS CHAR), '')) USING latin5) COLLATE latin5_turkish_ci";
+    return "CONVERT(TRIM(COALESCE(CAST(`$column` AS CHAR), '')) USING utf8mb4) COLLATE utf8mb4_unicode_ci";
 }
 
 function cleanup_product_field_populated_condition(string $column): string
 {
     $value = cleanup_product_field_value_expression($column);
-    $empty = "CONVERT('' USING latin5) COLLATE latin5_turkish_ci";
-    $zero = "CONVERT('0' USING latin5) COLLATE latin5_turkish_ci";
+    $empty = "CONVERT('' USING utf8mb4) COLLATE utf8mb4_unicode_ci";
+    $zero = "CONVERT('0' USING utf8mb4) COLLATE utf8mb4_unicode_ci";
     return "$value <> $empty AND $value <> $zero";
 }
 
@@ -691,23 +691,23 @@ function cleanup_archive_and_drop_product_fields(): array
     if ($columns === []) throw new RuntimeException('Ürün alanları daha önce kaldırılmış; yapılacak işlem yok.');
     if (!$status['description_available']) throw new RuntimeException('asp_urun.aciklama alanı bulunmadığı için veriler güvenle arşivlenemiyor.');
 
-    $empty = "CONVERT('' USING latin5) COLLATE latin5_turkish_ci";
-    $zero = "CONVERT('0' USING latin5) COLLATE latin5_turkish_ci";
-    $separator = 'CONVERT(CHAR(10) USING latin5) COLLATE latin5_turkish_ci';
+    $empty = "CONVERT('' USING utf8mb4) COLLATE utf8mb4_unicode_ci";
+    $zero = "CONVERT('0' USING utf8mb4) COLLATE utf8mb4_unicode_ci";
+    $separator = 'CONVERT(CHAR(10) USING utf8mb4) COLLATE utf8mb4_unicode_ci';
     $archiveMarkerText = '[asp_urun eski alan arşivi]';
-    $archiveMarker = "CONVERT(" . db()->quote($archiveMarkerText) . " USING latin5) COLLATE latin5_turkish_ci";
+    $archiveMarker = "CONVERT(" . db()->quote($archiveMarkerText) . " USING utf8mb4) COLLATE utf8mb4_unicode_ci";
     $parts = [$archiveMarker];
     $conditions = [];
     foreach ($columns as $column) {
         $value = cleanup_product_field_value_expression($column);
         $condition = "$value <> $empty AND $value <> $zero";
-        $label = "CONVERT(" . db()->quote($column . ': ') . " USING latin5) COLLATE latin5_turkish_ci";
+        $label = "CONVERT(" . db()->quote($column . ': ') . " USING utf8mb4) COLLATE utf8mb4_unicode_ci";
         $parts[] = "CASE WHEN $condition THEN CONCAT($label, $value) ELSE NULL END";
         $conditions[] = $condition;
     }
     $description = "NULLIF(TRIM(COALESCE(`aciklama`, $empty)), $empty)";
-    $archivePattern = "CONVERT(" . db()->quote('%' . $archiveMarkerText . '%') . " USING latin5) COLLATE latin5_turkish_ci";
-    $notArchived = "CONVERT(COALESCE(`aciklama`, '') USING latin5) COLLATE latin5_turkish_ci NOT LIKE $archivePattern";
+    $archivePattern = "CONVERT(" . db()->quote('%' . $archiveMarkerText . '%') . " USING utf8mb4) COLLATE utf8mb4_unicode_ci";
+    $notArchived = "CONVERT(COALESCE(`aciklama`, '') USING utf8mb4) COLLATE utf8mb4_unicode_ci NOT LIKE $archivePattern";
     $update = db()->exec("UPDATE `asp_urun` SET `aciklama` = CONCAT_WS($separator, $description, " . implode(', ', $parts) . ") WHERE $notArchived AND (" . implode(' OR ', $conditions) . ')');
     $drops = implode(', ', array_map(fn (string $column): string => "DROP COLUMN `$column`", $columns));
     db()->exec("ALTER TABLE `asp_urun` $drops");
@@ -835,14 +835,14 @@ function cleanup_legacy_status(): array
 function cleanup_archive_cari_contact_fields(array $columns): int
 {
     if ($columns === []) return 0;
-    $empty = "CONVERT('' USING latin5) COLLATE latin5_turkish_ci";
-    $separator = 'CONVERT(CHAR(10) USING latin5) COLLATE latin5_turkish_ci';
+    $empty = "CONVERT('' USING utf8mb4) COLLATE utf8mb4_unicode_ci";
+    $separator = 'CONVERT(CHAR(10) USING utf8mb4) COLLATE utf8mb4_unicode_ci';
     $parts = array_map(function (string $column) use ($empty): string {
-        $value = "CONVERT(TRIM(CAST(`$column` AS CHAR)) USING latin5) COLLATE latin5_turkish_ci";
-        $label = "CONVERT('$column: ' USING latin5) COLLATE latin5_turkish_ci";
+        $value = "CONVERT(TRIM(CAST(`$column` AS CHAR)) USING utf8mb4) COLLATE utf8mb4_unicode_ci";
+        $label = "CONVERT('$column: ' USING utf8mb4) COLLATE utf8mb4_unicode_ci";
         return "CASE WHEN NULLIF(COALESCE($value, $empty), $empty) IS NULL THEN NULL ELSE CONCAT($label, $value) END";
     }, $columns);
-    $where = implode(' OR ', array_map(fn (string $column): string => "NULLIF(CONVERT(TRIM(COALESCE(CAST(`$column` AS CHAR), '')) USING latin5) COLLATE latin5_turkish_ci, $empty) IS NOT NULL", $columns));
+    $where = implode(' OR ', array_map(fn (string $column): string => "NULLIF(CONVERT(TRIM(COALESCE(CAST(`$column` AS CHAR), '')) USING utf8mb4) COLLATE utf8mb4_unicode_ci, $empty) IS NOT NULL", $columns));
     $notes = "NULLIF(TRIM(COALESCE(`Notlar`, $empty)), $empty)";
     $affected = db()->exec("UPDATE `adresdefteri` SET `Notlar` = CONCAT_WS($separator, $notes, " . implode(', ', $parts) . ") WHERE $where");
     foreach ($columns as $column) db()->exec("ALTER TABLE `adresdefteri` DROP COLUMN `$column`");

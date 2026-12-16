@@ -2,6 +2,7 @@
 declare(strict_types=1);
 
 require __DIR__ . '/../app/bootstrap.php';
+require_once APP_ROOT . '/app/database_text.php';
 $schema = require APP_ROOT . '/app/schema.php';
 $relationships = require APP_ROOT . '/app/relationships.php';
 require APP_ROOT . '/app/report_service.php';
@@ -156,8 +157,9 @@ try {
         $where = " WHERE $relationCondition AND fb.`FaturaTuru` IN (1, 2)";
         $params = [$recordId];
         if ($query !== '') {
-            $where .= ' AND (fb.`faturaNo` LIKE ? OR fb.`AliciAd` LIKE ? OR a.`FirmaAd` LIKE ? OR fd.`urunAD` LIKE ? OR u.`kitapadi` LIKE ?)';
-            array_push($params, ...array_fill(0, 5, '%' . $query . '%'));
+            $fields = ['fb.faturaNo','fb.AliciAd','a.FirmaAd','fd.urunAD','u.kitapadi'];
+            $where .= ' AND (' . implode(' OR ', array_map('database_like', $fields)) . ')';
+            array_push($params, ...array_fill(0, count($fields), '%' . database_plain_punctuation($query) . '%'));
         }
         $from = ' FROM `faturadetay` fd
             LEFT JOIN `faturabaslik` fb ON fb.`ID` = fd.`faturaID`
@@ -258,8 +260,9 @@ try {
             json_response(['duplicate_invoice_id'=>(int)($statement->fetchColumn() ?: 0)]);
         }
         if ($action === 'invoice_products') {
-            $query = trim((string)($_GET['q'] ?? ''));
-            $statement = db()->prepare('SELECT ID, isbn, kitapadi, eder FROM asp_urun WHERE isbn LIKE ? OR kitapadi LIKE ? ORDER BY kitapadi, ID LIMIT 30');
+            $query = database_plain_punctuation(trim((string)($_GET['q'] ?? '')));
+            $statement = db()->prepare('SELECT ID, isbn, kitapadi, eder FROM asp_urun WHERE ' .
+                database_like('isbn') . ' OR ' . database_like('kitapadi') . ' ORDER BY kitapadi, ID LIMIT 30');
             $statement->execute([$query . '%', '%' . $query . '%']);
             json_response(['options'=>$statement->fetchAll()]);
         }
@@ -372,8 +375,9 @@ try {
         $where = ' WHERE fd.`faturaID` = ?';
         $params = [$invoiceId];
         if ($query !== '') {
-            $where .= ' AND (fd.`urunAD` LIKE ? OR fd.`urunBarKod` LIKE ? OR product.`kitapadi` LIKE ? OR product.`isbn` LIKE ?)';
-            array_push($params, ...array_fill(0, 4, '%' . $query . '%'));
+            $fields = ['fd.urunAD','fd.urunBarKod','product.kitapadi','product.isbn'];
+            $where .= ' AND (' . implode(' OR ', array_map('database_like', $fields)) . ')';
+            array_push($params, ...array_fill(0, count($fields), '%' . database_plain_punctuation($query) . '%'));
         }
         $from = ' FROM `faturadetay` fd LEFT JOIN `asp_urun` product ON product.`ID` = fd.`urunID`';
         $countStatement = db()->prepare('SELECT COUNT(*)' . $from . $where);
@@ -545,6 +549,10 @@ try {
         foreach ($listColumns as $index => $name) {
             if (in_array($name, $virtualColumns, true)) continue;
             $baseColumn = '`base`.' . quoted_identifier($name);
+            if ($table === 'asp_urun' && $name === 'eklemeTarihi') {
+                $selectExpressions[] = "NULLIF(DATE_FORMAT($baseColumn, '%d.%m.%Y'), '00.00.0000') AS " . quoted_identifier($name);
+                continue;
+            }
             $relation = $config['relations'][$name] ?? null;
             $valueLabels = $config['value_labels'][$name] ?? null;
             if ($relation === null && is_array($valueLabels) && $valueLabels !== []) {
@@ -660,18 +668,18 @@ try {
             else array_push($params,$periodStart,$periodEnd);
         }
         if ($query !== '' && ($searchColumns !== [] || $relationAliases !== [])) {
-            foreach (database_search_terms($query) as $term) {
+            foreach (database_search_terms(database_plain_punctuation($query)) as $term) {
                 $parts = [];
                 foreach ($searchColumns as $name) {
-                    $parts[] = '`base`.' . quoted_identifier($name) . ' LIKE ?';
+                    $parts[] = database_like('`base`.' . quoted_identifier($name));
                     $params[] = '%' . $term . '%';
                 }
                 if ($table === 'faturabaslik') {
-                    $parts[] = "$cariName LIKE ?";
+                    $parts[] = database_like($cariName);
                     $params[] = '%' . $term . '%';
                 }
                 foreach ($relationAliases as [$alias, $labelColumn]) {
-                    $parts[] = quoted_identifier($alias) . '.' . quoted_identifier($labelColumn) . ' LIKE ?';
+                    $parts[] = database_like(quoted_identifier($alias) . '.' . quoted_identifier($labelColumn));
                     $params[] = '%' . $term . '%';
                 }
                 $whereParts[] = '(' . implode(' OR ', $parts) . ')';
@@ -764,8 +772,8 @@ try {
             $sql .= ' WHERE `ID` = ?';
             $params[] = $id;
         } elseif ($query !== '') {
-            $sql .= " WHERE $labelSql LIKE ? OR `ID` = ?";
-            $params[] = '%' . $query . '%';
+            $sql .= ' WHERE ' . database_like($labelSql) . ' OR `ID` = ?';
+            $params[] = '%' . database_plain_punctuation($query) . '%';
             $params[] = ctype_digit($query) ? $query : null;
             if (ctype_digit($query)) {
                 $order = '(`ID` = ?) DESC, ' . $order;

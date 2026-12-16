@@ -75,6 +75,64 @@ function parasut_plan_preview(array $plan, array $state): array
         'already'=>$plan['already'], 'skipped'=>[]];
 }
 
+// A single editor action must never replace a resumable bulk export.
+function parasut_sync_book(PDO $pdo, array &$state, int $id, string $currency, ?callable $request = null): array
+{
+    $request ??= 'parasut_request';
+    $company = parasut_company($state);
+    $stmt = $pdo->prepare('SELECT ID, barkod1, isbn, kitapadi, eder FROM asp_urun WHERE ID=?');
+    $stmt->execute([$id]);
+    $book = $stmt->fetch(PDO::FETCH_ASSOC);
+    if (!$book || !is_numeric($book['eder'])) throw new InvalidArgumentException('Ürün veya fiyat bulunamadı.');
+    $index = parasut_code_index($pdo->query('SELECT ID, barkod1, isbn FROM asp_urun'));
+    $reason = parasut_product_skip_reason($book, $index);
+    if ($reason !== null) throw new InvalidArgumentException($reason);
+    $code = parasut_product_code($book);
+    $payload = parasut_product_payload($book, [], $currency);
+    $attrs = &$payload['data']['attributes'];
+    if (!str_starts_with($attrs['name'], $code)) $attrs['name'] = $code . ' - ' . $attrs['name'];
+    $attrs['list_price'] = round((float)$book['eder'], 2);
+
+    $matches = [];
+    foreach (array_unique([$code, (string)$id, parasut_normalize_code((string)$book['isbn'])]) as $key) {
+        if ($key !== '') $matches += parasut_find_products_by_code($state, $company, $key, $request);
+    }
+    $mapping = $state['products'][$company][$id] ?? null;
+    $mapped = (string)($mapping['id'] ?? '');
+    if (count($matches) > 1 || ($mapped !== '' && !isset($matches[$mapped]))) {
+        throw new InvalidArgumentException('Paraşüt ürün eşleşmesi belirsiz. Ürün kodunu ve barkodu kontrol edin.');
+    }
+    $remote = $matches ? (string)array_key_first($matches) : null;
+    if ($remote === null && isset($state['excel_added'][$company][$id])) {
+        throw new InvalidArgumentException('Excel ile aktarılan kart bulunamadı. Paraşüt ürün kodunu kontrol edin.');
+    }
+    if ($remote !== null) {
+        $card = $matches[$remote]['attributes'];
+        $barcode = parasut_normalize_code((string)($card['barcode'] ?? ''));
+        if (!preg_match('/^[1-9][0-9]*$/D', $remote) || ($card['archived'] ?? true)
+            || ($barcode !== $code && ($barcode !== '' || parasut_normalize_code($card['code']) !== $code))) {
+            throw new InvalidArgumentException('Paraşüt kartı arşivde veya barkod uyuşmuyor. Kartı kontrol edin.');
+        }
+        $vat = $card['vat_rate'] ?? null;
+        $unitCurrency = $card['currency'] ?? '';
+        if (in_array($unitCurrency, ['TL','TRY'], true)) $unitCurrency = 'TRL';
+        if ($unitCurrency !== $attrs['currency'] || !is_numeric($vat) || $vat < 0 || $vat > 100) {
+            throw new InvalidArgumentException('Paraşüt kartının para birimini ve KDV oranını kontrol edin.');
+        }
+        // Preserve the Excel code, unit, buying price and tax settings.
+        $payload['data']['id'] = $remote;
+        $attrs = ['name'=>$attrs['name'], 'list_price'=>round($book['eder'] * 100 / (100 + $vat), 2)];
+    }
+    $path = "/$company/products" . ($remote === null ? '' : "/$remote");
+    $result = $request($state, $remote === null ? 'POST' : 'PUT', $path, [], $payload);
+    $saved = (string)($result['data']['id'] ?? '');
+    if (!preg_match('/^[1-9][0-9]*$/D', $saved) || ($remote !== null && $remote !== $saved)) {
+        throw new RuntimeException('Paraşüt yanıtı doğrulanamadı. Tekrar denemeden önce kartı kontrol edin.');
+    }
+    $state['products'][$company][$id] = ['id'=>$saved, 'code'=>$code, 'synced_at'=>gmdate(DATE_ATOM)];
+    return ['local_id'=>$id, 'remote_id'=>$saved, 'action'=>$remote === null ? 'created' : 'updated'];
+}
+
 function parasut_build_plan(PDO $pdo, array $state, array $input, string $currency): array
 {
     $company = parasut_company($state);
