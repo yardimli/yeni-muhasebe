@@ -26,6 +26,11 @@ foreach (['Telefon1','Telefon2','Telefon3','GSMTel1','GSMTel2','Faks1','Faks2','
 }
 if (in_array('Bakiye', $schema['adresdefteri']['list'] ?? [], true)) throw new RuntimeException('Cari Bakiye is still listed.');
 
+foreach (['kasa','banka_kasa'] as $table) {
+    foreach (['gelirID','giderID'] as $field) {
+        if (!in_array($field, $schema[$table]['editor_hidden'] ?? [], true)) throw new RuntimeException("Legacy field is still editable: $table.$field");
+    }
+}
 $cash = $schema['kasa'];
 foreach (['CaridenGizle','BelgeNo','ceksenetID'] as $field) {
     if (in_array($field, $cash['list'] ?? [], true)) throw new RuntimeException("Removed cash field is still listed: $field");

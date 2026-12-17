@@ -169,10 +169,13 @@ try {
 $document = $original;
 $document['data']['id'] = '100';
 $document['data']['attributes']['invoice_no'] = 'CHOICE1';
+$pdo->exec("INSERT INTO asp_urun VALUES (206212,'9786057979902','9786057979902')");
+$document['included'][3]['attributes']=['name'=>'9786057979902 Karıncanın Kardeşi var'];
 $pdo->exec("INSERT INTO adresdefteri (FirmaAd,VergiNo) VALUES ('Second account','1234567890')");
 $selected = (int)$pdo->lastInsertId();
 $chosen = parasut_import_invoice($state,$pdo,'100','TL',false,$request,selectedCustomer:$selected);
 check($chosen['customer_id'] === $selected, 'Explicit selection ignored.');
+check((int)$pdo->query("SELECT COUNT(*) FROM faturadetay WHERE urunID=206212 AND urunBarKod='9786057979902'")->fetchColumn()===1,'Embedded ISBN was not imported.');
 $document['data']['id'] = '101';
 $document['data']['attributes']['invoice_no'] = 'CHOICE2';
 $next = $import(false);

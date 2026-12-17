@@ -7,7 +7,8 @@ const assert = require('node:assert/strict');
 const source = fs.readFileSync('public/assets/app.js', 'utf8');
 const css = fs.readFileSync('public/assets/app.css', 'utf8');
 const functions = source.slice(source.indexOf('  function inputForField('), source.indexOf('  async function initializeCariEditor('))
-  + source.slice(source.indexOf('  function invoiceProductButton('), source.indexOf('  async function openInvoice('))
+  + source.slice(source.indexOf('  function refreshPaymentWindows('), source.indexOf('  async function openReport('))
+  + source.slice(source.indexOf('  function invoiceProductButton('), source.indexOf('  async function loadInvoice('))
   + source.slice(source.indexOf('  function chooseInvoiceCustomer('), source.indexOf('  async function openParasutInvoices('))
   + source.slice(source.indexOf('  async function initializeRelations('), source.indexOf('  function applyStoredWindowLayout('));
 
@@ -15,6 +16,27 @@ async function test() {
   const check = (ok, message) => { if (!ok) throw Error(message); };
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
   const form = document.querySelector('form');
+  const report = document.createElement('div');
+  report.innerHTML = '<section data-author-payments hidden></section>';
+  report.style.height = '600px';
+  document.body.append(report);
+  const payments = {book:{id:7,title:'Book',author_id:8,author:'Writer'},quantity:20,amount:50,
+    rows:[{id:9,book_id:7,book:'Book',date:'2026-01-01',quantity:20,amount:50,recipient:'Writer',note:'Payment'}]};
+  const win = {body:report,state:{report:'product_sales'}};
+  renderAuthorPayments(win,{payments,currency:'TL'});
+  check(report.querySelector('[data-payment]').offsetHeight > 0 && report.textContent.includes('2026-01-01'), 'Payment history not visible');
+  report.querySelector('[data-pay]').click();
+  const payment = document.querySelector('.author-payment-dialog form');
+  check(!payment.elements.quantity.value && !payment.elements.amount.value, 'Payment filled automatically');
+  payment.elements.quantity.value = '15';
+  payment.elements.amount.value = '110.50';
+  payment.requestSubmit();
+  await wait(30);
+  check(entries.length===1 && entries[0].book_id===7 && entries[0].author_id===8 && entries[0].amount==='110.50' && entries[0].quantity==='15', 'Wrong payment');
+  win.state.report = 'author_sales';
+  renderAuthorPayments(win,{payments:{...payments,book:null},currency:'TL'});
+  check(!report.querySelector('[data-pay]') && report.textContent.includes('Book · 20 adet'), 'Author grouping failed');
+  report.remove();
   for (const [table, names] of Object.entries({
     banka_kasa:['yatirildi','cekildi','genelFirmaDir','bankaKendini'],
     cek_senet_kasa:['alindi','verildi','cek_senet','tahsil_et','ode','iade','cek_notAvailable'],
@@ -51,7 +73,7 @@ async function test() {
   }
   const match = {account:'Test',candidates:[{id:42,name:'First',last_sync:'2026-12-13 11:00:00',last_invoice:'2026-12-10'},{id:57,name:'Second'.repeat(25)}]};
   const selection = chooseInvoiceCustomer('ABC',match);
-  const dialog = document.querySelector('dialog');
+  const dialog = document.querySelector('dialog.invoice-customer-picker[open]');
   check(dialog.open && !dialog.querySelector('input:checked') && dialog.querySelector('[value="import"]').disabled, 'Ambiguous customer preselected');
   check(dialog.offsetHeight < 500 && dialog.scrollWidth <= dialog.clientWidth, 'Oversized picker');
   check(dialog.textContent.includes('13.12.2026') && dialog.textContent.includes('10.12.2026'), 'Customer history missing');
@@ -149,6 +171,43 @@ async function test() {
     closeWindow(invoice);
   }
   HTMLElement.prototype.showPopover = originalShow;
+  const viewer = await openInvoice(25);
+  viewer.el.style.left = '65px';
+  viewer.body.querySelector('[data-edit-invoice]').click();
+  await wait(20);
+  const existing = windows.get('invoice-edit:25');
+  check(!viewer.el.isConnected && existing.el.style.left==='65px' && await openInvoice(25)===existing, 'Duplicate invoice windows');
+  const editor = existing.body.querySelector('form');
+  check(editor && editor.elements.faturaNo.value === 'ABC' && editor.elements.MusteriID.value === '12', 'Missing invoice header');
+  check(editor.querySelectorAll('[data-line]').length===2 && !editor.querySelector('[data-import-pdf]'), 'Wrong edit mode');
+  editor.querySelector('[data-remove]').click();
+  const qty = editor.querySelector('[data-line-field=miktar]');
+  qty.value = '4';
+  qty.dispatchEvent(new Event('input',{bubbles:true}));
+  editor.elements.faturaNo.value = 'XYZ';
+  editor.requestSubmit();
+  await wait(20);
+  check(updates.length===1 && updates[0].header.faturaNo==='XYZ' && updates[0].id===25 && updates[0].version==='v1' &&
+    updates[0].removed[0]===10 && updates[0].lines[0].miktar===4 && updates[0].lines[0].ID===11, 'Invoice update payload incorrect');
+  const savedView = windows.get('invoice:25');
+  check(!existing.el.isConnected && savedView?.el.style.left==='65px', 'Save failed to restore invoice viewer');
+  savedView.body.querySelector('[data-edit-invoice]').click();
+  await wait(20);
+  windows.get('invoice-edit:25').body.querySelector('[data-cancel]').click();
+  check(windows.has('invoice:25') && !windows.has('invoice-edit:25'), 'Cancel failed to restore viewer');
+  closeWindow(windows.get('invoice:25'));
+  const fresh = await openNewInvoice(null);
+  fresh.el.style.left='80px';
+  fresh.body.querySelector('[name=MusteriID]').value='12';
+  const productSearch = fresh.body.querySelector('[data-product-search]');
+  productSearch.value='Book';
+  await productSearch.onkeydown({key:'Enter',preventDefault(){}});
+  fresh.body.querySelector('form').requestSubmit();
+  await wait(20);
+  check(!fresh.el.isConnected && windows.get('invoice:26')?.el.style.left==='80px', 'New invoice did not switch to viewer');
+  closeWindow(windows.get('invoice:26'));
+  form.innerHTML = inputForField({name:'Aciklama',extra:'',type:'longtext'},'Test','kasa');
+  check(form.querySelector('textarea').rows===2,'Cash note not compact');
   const edit = () => openEditor('asp_urun','Kitaplar',null,null);
   const syncButton = '[data-sync-book]';
   const restricted = await edit();
@@ -174,12 +233,17 @@ try {
   fs.writeFileSync(file, `<!doctype html><meta charset="utf-8"><style>${css}</style>
     <form></form><output></output><script>
     const escapeHtml = String, formatMoney = String;
-    const permissions = new Set(), saves = [], syncs = [];
-    const createWindow = () => {
+    const windows = new Map(), integerFormatter = new Intl.NumberFormat('tr-TR'), ledgerMoney = String, entries = [];
+    const permissions = new Set(), saves = [], syncs = [], updates = [];
+    const createWindow = key => {
       const el = document.body.appendChild(document.createElement('div'));
-      return {el,body:el};
+      const win = {el,body:el,key};
+      windows.set(key,win);
+      return win;
     };
-    const closeWindow = win => win.el.remove(), scheduleSaveOpenWindows = () => {}, toast = () => {}, confirm = () => true;
+    const closeWindow = win => { windows.delete(win.key); win.el.remove(); }, scheduleSaveOpenWindows = () => {}, toast = () => {}, confirm = () => true;
+    const loadInvoice = async () => {}, restoreWindow = () => {}, initializeOutputButtons = () => {};
+    const windowGeometry = win => ({left:win.el.style.left}), applyStoredWindowLayout = (win,layout) => Object.assign(win.el.style,layout.geometry);
     const parasutApi = async (action, data) => {
       if (action === 'sync_book') syncs.push(data.id);
       if (syncs.length === 1) throw Error('Simulated failure');
@@ -189,9 +253,15 @@ try {
       {name:'MusteriID',extra:'',relation:['adresdefteri','FirmaAd']},
       {name:'FaturaTuru',extra:'',value_labels:{1:'Satış'}}
     ]}
+      : url.includes('action=invoice_edit&id=25') ? {version:'v1',header:{faturaNo:'ABC',FaturaTarih:'2026-12-16 12:34:56',FaturaVade:'2026-12-16 12:34:56',MusteriID:12,FaturaTuru:1},
+          lines:[10,11].map(ID=>({ID,urunAD:'Book',urunID:5,miktar:1,urunEder:10,urunIndirim:0,urunKDV:0}))}
+      : url.includes('action=invoice_update') ? (updates.push(JSON.parse(options.body)), {id:25})
+      : url.includes('action=invoice_create') ? {id:26}
+      : url.includes('action=invoice_products') ? {options:[{ID:5,kitapadi:'Book',eder:10}]}
       : url.includes('action=invoice_customer&id=42') ? {record:{AliciAd:'Other',AliciVergiNo:'12345'}}
       : url.includes('action=metadata') ? {fields:[]}
       : url.includes('action=record') ? {record:{ID:42}}
+      : url.includes('action=save&table=kasa') ? (entries.push(JSON.parse(options.body).author_payment), {id:10})
       : url.includes('action=save') ? (saves.push(JSON.parse(options.body).record), {id:42})
       : ({options:url.includes('id=99') ? [] : url.includes('q=Other')
       ? [{ID:42,label:'Other'}] : [{ID:12,label:'Test'}]});

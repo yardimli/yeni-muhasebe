@@ -1,6 +1,62 @@
 <?php
 declare(strict_types=1);
 
+function payment_book(PDO $db, int $id): ?array
+{
+    $query = $db->prepare('SELECT u.ID, u.kitapadi, a.ID AS author_id, a.FirmaAd, a.Ad, a.Soyad
+        FROM asp_urun u LEFT JOIN adresdefteri a ON a.ID=u.CinYazarID WHERE u.ID=?');
+    $query->execute([$id]);
+    $book = $query->fetch(PDO::FETCH_ASSOC);
+    if (!$book || !$book['author_id']) return null;
+    return ['id'=>$id, 'title'=>$book['kitapadi'], 'author_id'=>(int)$book['author_id'],
+        'author'=>trim((string)$book['FirmaAd']) ?: trim($book['Ad'].' '.$book['Soyad'])];
+}
+
+function author_payment_history(PDO $db, string $report, int $id): array
+{
+    // A historical recipient need not be the book's current author.
+    $byBook = $report === 'product_sales';
+    $filter = $byBook ? 'k.UrunID' : 'k.MusteriID';
+    $query = $db->prepare("SELECT k.ID, k.islemTarihi, k.MusteriID, k.UrunID, k.urunAdi, k.urunAdet,
+        k.Miktar, k.Aciklama, a.FirmaAd, a.Ad, a.Soyad, u.kitapadi, u.CinYazarID
+        FROM kasa k LEFT JOIN adresdefteri a ON a.ID=k.MusteriID LEFT JOIN asp_urun u ON u.ID=k.UrunID
+        WHERE k.Islem=2 AND k.urunAdet>0 AND $filter=?
+        ORDER BY k.islemTarihi DESC, k.ID DESC");
+    $query->execute([$id]);
+    $rows = [];
+    $quantity = $kurus = 0;
+    foreach ($query as $row) {
+        $quantity += (int)$row['urunAdet'];
+        $kurus += (int)round((float)$row['Miktar'] * 100);
+        $rows[] = [
+            'id'=>(int)$row['ID'], 'date'=>substr((string)$row['islemTarihi'], 0, 10),
+            'recipient'=>trim((string)$row['FirmaAd']) ?: trim($row['Ad'].' '.$row['Soyad']) ?: '#' . $row['MusteriID'],
+            'book_id'=>(int)$row['UrunID'], 'book'=>$row['kitapadi'] ?: $row['urunAdi'] ?: 'Kitap belirtilmemiş',
+            'review'=>!$row['CinYazarID'] || (int)$row['CinYazarID'] !== (int)$row['MusteriID'],
+            'quantity'=>(int)$row['urunAdet'], 'amount'=>$row['Miktar'], 'note'=>$row['Aciklama']
+        ];
+    }
+    return ['rows'=>$rows, 'quantity'=>$quantity, 'amount'=>$kurus / 100, 'book'=>$byBook ? payment_book($db,$id) : null];
+}
+
+function author_payment_record(PDO $db, array $input): array
+{
+    $book = payment_book($db, (int)($input['book_id'] ?? 0));
+    if (!$book || $book['author_id'] !== (int)($input['author_id'] ?? 0)) {
+        throw new InvalidArgumentException('Kitap veya yazar değişti. Satış geçmişini yenileyin.');
+    }
+    $date = (string)($input['date'] ?? '');
+    $amount = (string)($input['amount'] ?? '');
+    $quantity = filter_var($input['quantity'] ?? null, FILTER_VALIDATE_INT, ['options'=>['min_range'=>1,'max_range'=>4294967295]]);
+    if (!$quantity || !preg_match('/^\d{1,8}(\.\d{1,2})?$/D',$amount) || (float)$amount <= 0
+        || !preg_match('/^(\d{4})-(\d{2})-(\d{2})$/D',$date,$parts) || !checkdate((int)$parts[2], (int)$parts[3], (int)$parts[1])) {
+        throw new InvalidArgumentException('Ödeme tarihini, adedini ve tutarını kontrol edin.');
+    }
+    return ['MusteriID'=>$book['author_id'], 'UrunID'=>$book['id'], 'urunAdi'=>$book['title'],
+        'islemTarihi'=>$date.' 00:00:00', 'Islem'=>2, 'KategoriID'=>1, 'FaturaID'=>0,
+        'urunAdet'=>$quantity, 'Miktar'=>$amount, 'Aciklama'=>trim((string)($input['note'] ?? ''))];
+}
+
 function product_metric_columns(): array
 {
     return ['Satış', 'İade', 'Yazara Verilen'];

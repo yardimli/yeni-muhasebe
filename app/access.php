@@ -23,6 +23,10 @@ function menu_catalog(): array
     }
     $menus['Tanımlar']['settings:currency'] = $item('Para Birimi', 'data-open-settings', 'currency');
     $menus['Faturalar']['parasut:invoices'] = $item('Paraşüt Faturalarını Aktar', 'data-open-parasut', 'invoices');
+    $menus['Faturalar']['invoice:products'] = $item('Eşleşmeyen Fatura Satırları', 'data-open-catalog', 'links');
+    $menus['Stok']['shop:prices'] = $item('cinius.shop Fiyatlarını Güncelle', 'data-open-catalog', 'prices');
+    $menus['Stok']['shop:import'] = $item('cinius.shop Ürünlerini Aktar', 'data-open-catalog', 'import');
+    $menus['Stok']['stock:export'] = $item('Stok Kartlarını Excel’e Aktar', 'data-open-stock-export');
     $menus['Paraşüt'] = [
         'parasut:settings' => $item('Bağlantı / API Ayarları', 'data-open-parasut', 'settings') + ['admin'=>true],
         'parasut:products' => $item('Stok Kartlarını Aktar / Eşitle', 'data-open-parasut', 'products'),
@@ -89,6 +93,7 @@ function require_permission(string $permission): void
 
 function can_lookup(string $table, string $label): bool
 {
+    if ($table==='adresdefteri' && $label==='FirmaAd' && can_access('shop:import')) return true;
     if (can_access('table:' . $table)) return true;
     foreach (require APP_ROOT . '/app/schema.php' as $source => $config) {
         if (!can_access('table:' . $source)) continue;
@@ -109,6 +114,25 @@ function public_user(array $user): array
 {
     $user['permissions'] = invoice_menu_permissions($user['permissions'] ?? []);
     return array_intersect_key($user, array_flip(['id', 'username', 'role', 'permissions'])) + ['permissions'=>[], 'protected'=>protected_user($user)];
+}
+
+function login_as_user(string $id): void
+{
+    $admin = current_user();
+    if (!$admin || !is_admin($admin) || $id === '' || $id === (string)$admin['id']) {
+        throw new InvalidArgumentException('Bu hesaba geçiş yapılamaz.');
+    }
+    foreach (users() as $target) {
+        if ((string)$target['id'] !== $id) continue;
+        if (protected_user($target) || $target['role'] !== 'user') break;
+        if (!session_regenerate_id(true)) throw new RuntimeException('Oturum yenilenemedi.');
+        $_SESSION = ['user'=>array_intersect_key($target, array_flip(['id','username','role']))];
+        audit_log('login_as_user', 'users', $target['id'], [
+            'admin_id'=>$admin['id'], 'admin_username'=>$admin['username'], 'target_username'=>$target['username'],
+        ]);
+        return;
+    }
+    throw new InvalidArgumentException('Hesap bulunamadı veya yönetici hesabına geçiş yapılamaz.');
 }
 
 function save_managed_user(array $input, string $path): array
@@ -149,7 +173,7 @@ function save_managed_user(array $input, string $path): array
         $user['role'] = $role;
         $user['permissions'] = array_values(array_intersect($allowed, $permissions));
         if (!in_array('menu:Faturalar', $user['permissions'], true)) {
-            $user['permissions'] = array_values(array_diff($user['permissions'], ['table:faturabaslik', 'parasut:invoices']));
+            $user['permissions'] = array_values(array_diff($user['permissions'], ['table:faturabaslik', 'parasut:invoices', 'invoice:products']));
         }
         if ($password !== '') $user['password_hash'] = password_hash($password, PASSWORD_DEFAULT);
         if ($index === null) $document['users'][] = $user;

@@ -3,6 +3,80 @@ declare(strict_types=1);
 
 require_once APP_ROOT . '/app/cleanup_service.php';
 
+// Publisher removal keeps transaction history, unlike the single-product cascade.
+function publisher_delete(PDO $db, int $id, ?string $confirm = null): array
+{
+    if ($id < 1) throw new InvalidArgumentException('Geçersiz yayınevi.');
+    $tables = $db->query("SELECT TABLE_NAME, ENGINE FROM information_schema.TABLES
+        WHERE TABLE_SCHEMA=DATABASE() AND TABLE_NAME IN
+        ('ureticiler','asp_urun','faturadetay','kasa','depodetay','shop_book_covers')")->fetchAll(PDO::FETCH_KEY_PAIR);
+    foreach ($tables as $table=>$engine) {
+        if ($engine !== 'InnoDB') throw new RuntimeException("Güvenli silme için $table tablosu InnoDB olmalıdır.");
+    }
+    return publisher_delete_transaction($db,$id,$confirm,isset($tables['depodetay']),isset($tables['shop_book_covers']));
+}
+
+function publisher_delete_transaction(PDO $db, int $id, ?string $confirm, bool $warehouse, bool $covers): array
+{
+    $links = [
+        'faturadetay'=>['urunID','NULL','urunAD','lines'],
+        'kasa'=>['UrunID','0','urunAdi','cash'],
+    ];
+    if ($warehouse) $links['depodetay'] = ['urunID','NULL','urunAD','warehouse'];
+    if ($covers) $links['shop_book_covers'] = ['product_id',null,null,'covers'];
+    $run = static function (string $sql) use ($db,$id): PDOStatement {
+        $q = $db->prepare($sql);
+        $q->execute([$id]);
+        return $q;
+    };
+    $lock = $confirm === null ? '' : ' FOR UPDATE';
+    $db->beginTransaction();
+    try {
+        $publisher = $run("SELECT uretici FROM ureticiler WHERE ID=?$lock")->fetch(PDO::FETCH_ASSOC);
+        if (!$publisher) throw new RuntimeException('Yayınevi bulunamadı.');
+        $ids = $run("SELECT ID FROM asp_urun WHERE ureticiID=? ORDER BY ID$lock")->fetchAll(PDO::FETCH_COLUMN);
+        $plan = ['id'=>$id,'name'=>$publisher['uretici'],'products'=>count($ids),'invoices'=>0,
+            'lines'=>0,'cash'=>0,'warehouse'=>0,'covers'=>0];
+        $writes = [];
+        foreach ($links as $table=>[$column,$empty,$title,$key]) {
+            if (!$ids) break;
+            $join = "$table r JOIN asp_urun u ON u.ID=r.$column";
+            $extra = $key === 'lines' ? ', COUNT(DISTINCT r.faturaID) invoices' : '';
+            $counts = $run("SELECT COUNT(*) n$extra FROM $join WHERE u.ureticiID=?$lock")->fetch(PDO::FETCH_ASSOC);
+            $plan[$key] = (int)$counts['n'];
+            if ($key === 'lines') $plan['invoices'] = (int)$counts['invoices'];
+            if ($key === 'covers') {
+                $writes[$key] = "DELETE r FROM $join WHERE u.ureticiID=?";
+                continue;
+            }
+            // Only fill missing snapshots. Keep the actual sale's name, barcode and prices.
+            $set = "r.$column=$empty, r.$title=IF(COALESCE(TRIM(r.$title),'')='',COALESCE(u.kitapadi,r.$title),r.$title)";
+            if ($key !== 'cash') {
+                $set .= ", r.urunBarKod=IF(COALESCE(TRIM(r.urunBarKod),'')='',
+                    COALESCE(NULLIF(TRIM(u.barkod1),''),u.isbn,r.urunBarKod),r.urunBarKod)";
+            }
+            $writes[$key] = "UPDATE $join SET $set WHERE u.ureticiID=?";
+        }
+        $token = hash('sha256',serialize([$plan,$ids]));
+        if ($confirm === null) {
+            $db->rollBack();
+            return $plan + ['token'=>$token];
+        }
+        $changed = 'Kayıtlar değişti. Silme işlemini yeniden başlatın.';
+        if (!hash_equals($token,$confirm)) throw new RuntimeException($changed);
+        foreach ($writes as $key=>$sql) {
+            if ($run($sql)->rowCount() !== $plan[$key]) throw new RuntimeException($changed);
+        }
+        if ($run('DELETE FROM asp_urun WHERE ureticiID=?')->rowCount() !== count($ids)
+            || $run('DELETE FROM ureticiler WHERE ID=?')->rowCount() !== 1) throw new RuntimeException($changed);
+        $db->commit();
+        return $plan + ['deleted'=>true];
+    } catch (Throwable $error) {
+        if ($db->inTransaction()) $db->rollBack();
+        throw $error;
+    }
+}
+
 function cascade_delete_allowed_tables(): array
 {
     return ['adresdefteri', 'asp_urun', 'faturabaslik'];

@@ -10,12 +10,17 @@ try {
     }
     if ($_SERVER['REQUEST_METHOD'] !== 'POST') json_response(['error'=>'Method not allowed.'], 405);
     verify_csrf($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
-    $user = save_managed_user(request_json(), users_file());
+    $input = request_json();
+    if (($input['action'] ?? '') === 'login_as_user') {
+        login_as_user((string)($input['id'] ?? ''));
+        json_response(['switched'=>true]);
+    }
+    $user = save_managed_user($input, users_file());
     audit_log('save_user', 'users', $user['id'], ['role'=>$user['role']]);
     json_response(['user'=>$user]);
 } catch (InvalidArgumentException $e) {
     json_response(['error'=>$e->getMessage()], 422);
 } catch (Throwable $e) {
     error_log($e->__toString());
-    json_response(['error'=>'Kullanıcı kaydedilemedi.'], 500);
+    json_response(['error'=>'Kullanıcı işlemi tamamlanamadı.'], 500);
 }

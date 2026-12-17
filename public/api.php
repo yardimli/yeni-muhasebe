@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 require __DIR__ . '/../app/bootstrap.php';
 require_once APP_ROOT . '/app/database_text.php';
+require_once APP_ROOT . '/app/book_covers.php';
 $schema = require APP_ROOT . '/app/schema.php';
 $relationships = require APP_ROOT . '/app/relationships.php';
 require APP_ROOT . '/app/report_service.php';
@@ -212,6 +213,8 @@ try {
         $recordTitle = $titleStatement->fetchColumn() ?: "#$recordId";
         json_response([
             'title' => ($report === 'product_sales' ? 'Satış Geçmişi — ' : 'Yazar Satışları — ') . $recordTitle,
+            'payments' => can_access('table:kasa') ? author_payment_history(db(), $report, $recordId) : null,
+            'cover' => $report==='product_sales' ? (book_covers(db(),[$recordId])[$recordId] ?? null) : null,
             'rows' => $statement->fetchAll(),
             'columns' => $report === 'product_sales' ? array_values(array_diff($columnsForReport, ['urunAD'])) : $columnsForReport,
             'money_columns' => ['urunEder','urunKDVsizToplam','SatirToplami'],
@@ -226,6 +229,18 @@ try {
             'totals' => ['miktar'=>$summary['net_quantity'], 'SatirToplami'=>$summary['net_total']],
             'numeric_columns' => ['miktar','SatirToplami'],
         ]);
+    }
+
+    if ($action === 'publisher_delete' && $_SERVER['REQUEST_METHOD'] === 'POST') {
+        verify_csrf($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
+        require_permission('table:ureticiler');
+        require_permission('table:asp_urun');
+        $payload = request_json();
+        $id = (int)($payload['id'] ?? 0);
+        $token = $payload['confirm'] ?? null;
+        $result = publisher_delete(db(), $id, $token);
+        if ($token !== null) audit_log('delete_publisher', 'ureticiler', $id, $result);
+        json_response($result);
     }
 
     if ($action === 'delete_preview') {
@@ -251,8 +266,12 @@ try {
         catch (InvalidArgumentException $error) { json_response(['error'=>$error->getMessage()], 422); }
     }
 
-    if (in_array($action, ['invoice_products', 'invoice_customer', 'invoice_number_check', 'invoice_create'], true)) {
+    if (in_array($action, ['invoice_products', 'invoice_customer', 'invoice_number_check', 'invoice_create', 'invoice_edit', 'invoice_update'], true)) {
         require_permission('table:faturabaslik');
+        if ($action === 'invoice_edit') {
+            try { json_response(invoice_edit_snapshot((int)($_GET['id'] ?? 0))); }
+            catch (InvalidArgumentException $error) { json_response(['error'=>$error->getMessage()], 404); }
+        }
         if ($action === 'invoice_number_check') {
             $number = trim((string)($_GET['number'] ?? ''));
             $statement = db()->prepare('SELECT ID FROM faturabaslik WHERE faturaNo=? LIMIT 1');
@@ -261,8 +280,8 @@ try {
         }
         if ($action === 'invoice_products') {
             $query = database_plain_punctuation(trim((string)($_GET['q'] ?? '')));
-            $statement = db()->prepare('SELECT ID, isbn, kitapadi, eder FROM asp_urun WHERE ' .
-                database_like('isbn') . ' OR ' . database_like('kitapadi') . ' ORDER BY kitapadi, ID LIMIT 30');
+            $statement = db()->prepare("SELECT ID, isbn, kitapadi, eder FROM asp_urun WHERE kitapadi REGEXP '[^[:space:]]' AND (" .
+                database_like('isbn') . ' OR ' . database_like('kitapadi') . ') ORDER BY kitapadi, ID LIMIT 30');
             $statement->execute([$query . '%', '%' . $query . '%']);
             json_response(['options'=>$statement->fetchAll()]);
         }
@@ -281,6 +300,17 @@ try {
         }
         try { $calculated = invoice_calculate_lines($payload['lines'] ?? []); }
         catch (InvalidArgumentException $error) { json_response(['error'=>$error->getMessage()], 422); }
+        if ($action === 'invoice_update') {
+            $invoiceId = (int)($payload['id'] ?? 0);
+            if (!isset($header['faturaNo'], $header['FaturaNotlar'], $header['odemeYapildi'])
+                || !in_array((string)$header['odemeYapildi'], ['0','1'], true) || mb_strlen($header['faturaNo']) > 45) {
+                json_response(['error'=>'Fatura bilgilerini kontrol edin.'], 422);
+            }
+            try { invoice_update($invoiceId, $payload, $header, $customer, $calculated); }
+            catch (InvalidArgumentException $error) { json_response(['error'=>$error->getMessage()], 409); }
+            audit_log('update','faturabaslik',$invoiceId,['lines'=>count($calculated['lines']), 'removed'=>$payload['removed'] ?? []]);
+            json_response(['saved'=>true,'id'=>$invoiceId]);
+        }
         foreach ($calculated['lines'] as $line) {
             if (!empty($line['urunID']) && !fetch_record('asp_urun', (int)$line['urunID'])) json_response(['error'=>'Seçilen ürün artık mevcut değil.'], 422);
         }
@@ -397,11 +427,13 @@ try {
             fd.`urunID` AS `__urunID`";
         $statement = db()->prepare($select . $from . $where . " ORDER BY $sortExpression $direction, fd.`ID` ASC LIMIT $perPage OFFSET $offset");
         $statement->execute($params);
+        $invoiceRows=$statement->fetchAll();
         json_response([
             'header' => $header,
+            'covers'=>book_covers(db(),array_column($invoiceRows,'__urunID')),
             'pdf_url' => invoice_pdf_url($invoiceId),
             'title' => 'Fatura ' . ($header['faturaNo'] !== '' ? $header['faturaNo'] : '#' . $invoiceId) . ' — ' . $header['Musteri'],
-            'rows' => $statement->fetchAll(),
+            'rows' => $invoiceRows,
             'columns' => $columns,
             'money_columns' => ['urunEder','urunKDVsizToplam','SatirToplami'],
             'currency' => setting_get('default_currency', 'TL'),
@@ -479,6 +511,7 @@ try {
         $perPage = in_array($requestedPageSize, $allowedPageSizes, true) ? $requestedPageSize : 250;
         $offset = ($page - 1) * $perPage;
         $virtualColumns = $table === 'asp_urun' ? product_metric_columns() : [];
+        if ($table === 'ureticiler') $virtualColumns = ['Ürün Sayısı'];
         $showBalance = $table === 'adresdefteri' && can_view_cari_statement();
         if ($showBalance) $virtualColumns = ['Bakiye'];
         $configuredList = $config['list'];
@@ -490,6 +523,7 @@ try {
             }
         }
         $listColumns = array_values(array_filter($configuredList, fn ($name) => isset($columns[$name]) || in_array($name, $virtualColumns, true)));
+        if ($table === 'ureticiler') array_splice($listColumns, 2, 0, $virtualColumns);
         $sort = (string) ($_GET['sort'] ?? 'ID');
         if (!isset($columns[$sort]) && !in_array($sort, $virtualColumns, true)) {
             $sort = isset($columns['ID']) ? 'ID' : $listColumns[0];
@@ -624,6 +658,9 @@ try {
             $balanceFilter = match ($_GET['balance'] ?? '') {
                 'debit'=>' > 0', 'credit'=>' < 0', 'zero'=>' = 0', default=>'',
             };
+        } elseif ($table === 'ureticiler') {
+            $joinClauses[] = 'LEFT JOIN (SELECT ureticiID, COUNT(*) AS n FROM asp_urun GROUP BY ureticiID) books ON books.ureticiID=base.ID';
+            $selectExpressions[] = 'COALESCE(books.n,0) AS `Ürün Sayısı`';
         } elseif (in_array($sort, $virtualColumns, true)) $joinClauses[] = product_metrics_sort_join_sql();
         $fromSql = ' FROM ' . quoted_identifier($table) . ' AS `base` ' . implode(' ', $joinClauses);
         $searchColumns = $config['search'] ?? array_values(array_filter($listColumns, function ($name) use ($columns) {
@@ -691,6 +728,8 @@ try {
         $total = (int) $countStatement->fetchColumn();
         if ($showBalance && $sort === 'Bakiye') {
             $sortExpression = $balanceExpression;
+        } elseif ($table === 'ureticiler' && $sort === 'Ürün Sayısı') {
+            $sortExpression = 'COALESCE(books.n,0)';
         } elseif (in_array($sort, $virtualColumns, true)) {
             $metricAlias = product_metric_aliases()[$sort];
             $sortExpression = 'COALESCE(`product_metrics`.' . quoted_identifier($metricAlias) . ', 0)';
@@ -720,6 +759,7 @@ try {
         }
         json_response([
             'rows' => $rows,
+            'covers' => $table==='asp_urun' ? book_covers(db(),array_column($rows,'ID')) : [],
             'columns' => $listColumns,
             'joined_columns' => $joinedColumns,
             'money_columns' => $showBalance ? ['Bakiye'] : array_values(array_intersect($listColumns, $config['money'] ?? [])),
@@ -746,7 +786,7 @@ try {
         if ($record === null) {
             json_response(['error' => 'Record not found.'], 404);
         }
-        json_response(['record' => $record]);
+        json_response(['record' => $record,'cover'=>$table==='asp_urun' ? (book_covers(db(),[$id])[$id] ?? null) : null]);
     }
 
     if ($action === 'lookup') {
@@ -771,13 +811,17 @@ try {
         if ($id > 0) {
             $sql .= ' WHERE `ID` = ?';
             $params[] = $id;
-        } elseif ($query !== '') {
-            $sql .= ' WHERE ' . database_like($labelSql) . ' OR `ID` = ?';
-            $params[] = '%' . database_plain_punctuation($query) . '%';
-            $params[] = ctype_digit($query) ? $query : null;
-            if (ctype_digit($query)) {
-                $order = '(`ID` = ?) DESC, ' . $order;
-                $params[] = $query;
+        } else {
+            // Existing links resolve by id above, even when their display label is blank.
+            $sql .= " WHERE $labelSql REGEXP '[^[:space:]]'";
+            if ($query !== '') {
+                $sql .= ' AND (' . database_like($labelSql) . ' OR `ID` = ?)';
+                $params[] = '%' . database_plain_punctuation($query) . '%';
+                $params[] = ctype_digit($query) ? $query : null;
+                if (ctype_digit($query)) {
+                    $order = '(`ID` = ?) DESC, ' . $order;
+                    $params[] = $query;
+                }
             }
         }
         $page = max(1, min(1000000, (int) ($_GET['page'] ?? 1)));
@@ -812,6 +856,14 @@ try {
         verify_csrf($_SERVER['HTTP_X_CSRF_TOKEN'] ?? null);
         $payload = request_json();
         $record = isset($payload['record']) && is_array($payload['record']) ? $payload['record'] : [];
+        if ($table === 'kasa' && isset($payload['author_payment'])) {
+            require_permission('table:asp_urun');
+            try {
+                $record = author_payment_record(db(), $payload['author_payment']);
+            } catch (InvalidArgumentException $error) {
+                json_response(['error'=>$error->getMessage()], 422);
+            }
+        }
         if ($table === 'adresdefteri') {
             $isPersonal = (int) ($record['Kisisel'] ?? 0) === 1;
             $record['Kisisel'] = $isPersonal ? 1 : 0;

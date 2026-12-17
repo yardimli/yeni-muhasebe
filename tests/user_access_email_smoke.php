@@ -23,7 +23,12 @@ try {
     check(!can_access('table:adresdefteri', array_replace($user, ['permissions'=>['table:adresdefteri']])), 'Parent menu permission bypassed.');
     $parasutUser = array_replace($user, ['permissions'=>['menu:Paraşüt', 'parasut:products', 'parasut:invoices', 'parasut:settings']]);
     check(can_access('parasut:products', $parasutUser) && can_access('parasut:invoices', $parasutUser), 'Paraşüt grants denied.');
-    check(array_keys(menu_catalog()['Faturalar']) === ['table:faturabaslik','parasut:invoices'], 'Invoice menu order changed.');
+    check(array_keys(menu_catalog()['Faturalar']) === ['table:faturabaslik','parasut:invoices','invoice:products'], 'Invoice menu order changed.');
+    foreach (['shop:prices'=>'Stok','shop:import'=>'Stok','invoice:products'=>'Faturalar'] as $right=>$menu) {
+        $limited = array_replace($user,['permissions'=>['menu:'.$menu,$right]]);
+        check(can_access($right,$limited) && !can_access($right,$user), 'Incorrect catalog grant');
+        check(!can_access($right,array_replace($user,['permissions'=>[$right]])), 'Missing catalog parent check');
+    }
     check(!isset(menu_catalog()['Paraşüt']['parasut:invoices']), 'Old invoice menu still visible.');
     $oldRemote = public_user($parasutUser);
     check(in_array('menu:Faturalar', $oldRemote['permissions'], true) && !can_access('table:faturabaslik', $oldRemote), 'Remote-only access migrated incorrectly.');

@@ -35,10 +35,10 @@ return [
         'relations' => ['MusteriID'=>['adresdefteri','FirmaAd'],'KategoriID'=>['kategoriler','kategori'],'FaturaID'=>['faturabaslik','faturaNo'],'UrunID'=>['asp_urun','kitapadi']],
         'value_labels' => ['Islem'=>[1=>'Gelir',2=>'Gider']],
         'transactional' => true,
-        'editor_hidden' => ['KurID','CaridenGizle','BelgeNo','ceksenetID'],
+        'editor_hidden' => ['KurID','CaridenGizle','BelgeNo','ceksenetID','BankaIslemID','giderID','gelirID'],
         'money' => ['Miktar'],
     ],
-    'banka_kasa' => ['label' => 'Banka Hareketleri', 'group' => 'Finans', 'list' => ['ID','tarih','hesapID','musteriID','para','yatirildi','cekildi','kategoriID','faturaID'], 'search' => ['aciklama'], 'relations' => ['hesapID'=>['hesaplar','banka_hesapad'],'musteriID'=>['adresdefteri','FirmaAd'],'transferBankaID'=>['hesaplar','banka_hesapad'],'kategoriID'=>['kategoriler','kategori'],'faturaID'=>['faturabaslik','faturaNo'],'cekID'=>['cek_senet_kasa','cekNo']], 'transactional' => true, 'editor_hidden' => ['kurID'], 'money' => ['para']],
+    'banka_kasa' => ['label' => 'Banka Hareketleri', 'group' => 'Finans', 'list' => ['ID','tarih','hesapID','musteriID','para','yatirildi','cekildi','kategoriID','faturaID'], 'search' => ['aciklama'], 'relations' => ['hesapID'=>['hesaplar','banka_hesapad'],'musteriID'=>['adresdefteri','FirmaAd'],'transferBankaID'=>['hesaplar','banka_hesapad'],'kategoriID'=>['kategoriler','kategori'],'faturaID'=>['faturabaslik','faturaNo'],'cekID'=>['cek_senet_kasa','cekNo']], 'transactional' => true, 'editor_hidden' => ['kurID','giderID','gelirID'], 'money' => ['para']],
     'hesaplar' => ['label' => 'Banka Hesapları', 'group' => 'Finans', 'list' => ['ID','banka_hesapad','hesapturu','hesapno','subeAd','bakiye'], 'name' => 'banka_hesapad', 'editor_hidden' => ['kurID'], 'money' => ['bakiye']],
     'kategoriler' => ['label' => 'Finans Kategorileri', 'group' => 'Finans', 'list' => ['ID','kategori'], 'name' => 'kategori'],
     'cek_senet_kasa' => [

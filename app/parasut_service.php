@@ -224,6 +224,31 @@ function parasut_code_index(iterable $products): array
     return $index;
 }
 
+// Some Paraşüt lines carry the ISBN only in the name, sometimes after a stock ID.
+function invoice_product_match(array $line, array $index): array
+{
+    $code = parasut_normalize_code((string)($line['urunBarKod'] ?? ''));
+    $direct = $index[$code] ?? [];
+    preg_match_all('/(?<![0-9])97[89](?:[\s-]?[0-9]){10}(?![0-9])/u', (string)($line['urunAD'] ?? ''), $found);
+    $isbns = [];
+    foreach ($found[0] as $raw) {
+        $isbn = parasut_normalize_code($raw);
+        $sum = 0;
+        for ($i=0; $i<13; $i++) $sum += (int)$isbn[$i] * ($i % 2 ? 3 : 1);
+        if ($sum % 10 === 0) $isbns[$isbn] = true;
+    }
+    $ids = $direct;
+    foreach ($isbns as $isbn=>$_) $ids += $index[$isbn] ?? [];
+    $embedded = count($isbns) === 1 ? (string)array_key_first($isbns) : '';
+    $conflict = count($isbns)>1 || ($embedded!=='' && $code!=='' && $code!==$embedded
+        && (preg_match('/^97[89][0-9]{10}$/D',$code) || ($direct && empty($index[$embedded]))));
+    $source = !$direct && $embedded!=='' ? 'Ürün adındaki ISBN' : 'Barkod / ISBN';
+    $matchCode = !$direct && $embedded!=='' ? $embedded : $code;
+    return ['ids'=>$ids,'source'=>$source,'code'=>$matchCode,
+        'id'=>!$conflict && count($ids)===1 ? (int)array_key_first($ids) : null,
+        'reason'=>$conflict || count($ids)>1 ? 'ambiguous' : (!$ids ? ($matchCode==='' ? 'no_code' : 'not_found') : '')];
+}
+
 function parasut_product_skip_reason(array $product, array $index): ?string
 {
     if (parasut_product_code($product) === '') return 'Barkod/ISBN eksik';

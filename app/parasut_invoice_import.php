@@ -115,7 +115,8 @@ function parasut_import_draft(array $document, string $currency, ?string $tagId 
         }
         $product = $included['products:' . ($detail['relationships']['product']['data']['id'] ?? '')]['attributes'] ?? [];
         $barcode = parasut_normalize_code((string)($product['barcode'] ?? '')) ?: parasut_normalize_code((string)($product['code'] ?? ''));
-        $lineName = trim((string)($product['name'] ?? $d['description'] ?? ''));
+        $lineName = trim((string)($product['name'] ?? ''));
+        if ($lineName === '') $lineName = trim((string)($d['description'] ?? ''));
         if ($lineName === '' || mb_strlen($lineName) > 255 || mb_strlen($barcode) > 45) throw new InvalidArgumentException('Fatura satırının adı/barkodu eksik veya çok uzun.');
         $lines[] = ['urunID'=>null, 'urunAD'=>$lineName, 'urunBarKod'=>$barcode, 'miktar'=>$quantity,
             'urunEder'=>$price, 'urunIndirim'=>(int)round($discount), 'urunKDV'=>$vat];
@@ -288,8 +289,9 @@ function parasut_import_invoice(array &$state, PDO $pdo, string $id, string $cur
         $productIndex = parasut_code_index($pdo->query('SELECT ID, barkod1, isbn FROM asp_urun'));
         $unlinked = 0;
         foreach ($draft['lines'] as &$line) {
-            $ids = array_keys($productIndex[$line['urunBarKod']] ?? []);
-            if (count($ids) === 1) $line['urunID'] = (int)$ids[0]; else $unlinked++;
+            $match = invoice_product_match($line,$productIndex);
+            if ($line['urunBarKod']==='' && $match['code']!=='') $line['urunBarKod']=$match['code'];
+            if ($match['id']!==null) $line['urunID']=$match['id']; else $unlinked++;
         }
         unset($line);
         $storedNotes = isset($legacy['faturabaslik']['FaturaNotlar']) ? database_plain_punctuation($notes) : $notes;
